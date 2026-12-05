@@ -62,6 +62,20 @@ def steps(db, case):
     return list(db.execute(select(AgentStep).where(AgentStep.case_id == case.id).order_by(AgentStep.id)).scalars())
 
 
+RECT_NAME = "Facture_A-103-R_Cap_rectificative.pdf"
+
+
+def confirm_rectificative(db, seeded, case, reason="Rectificatif vérifié"):
+    """v1.8 rule (B): A-103 and A-103-R both stay active until the EXPERT confirms the retained version.
+    B's real service.confirm_version (other version -> superseded, revision + 1); the caller relaunches the analysis."""
+    db.refresh(case)
+    doc = db.execute(select(Document).where(Document.case_id == case.id,
+                                            Document.original_name == RECT_NAME)).scalar_one()
+    out = service.confirm_version(db, seeded["users"]["expert"], case, doc.id, reason)
+    db.refresh(case)
+    return out
+
+
 def test_scenario_reminder_then_summary(db, seeded, monkeypatch):
     """Agentic proof: same goal, different observation -> different action (reminder, then summary)."""
     fake = install_fake_model(monkeypatch)
@@ -90,6 +104,11 @@ def test_scenario_reminder_then_summary(db, seeded, monkeypatch):
     # the client answers: corrected invoice + the missing one
     add(db, seeded, case, [DEMO / "02-reponse" / "Facture_A-103-R_Cap_rectificative.pdf",
                            DEMO / "02-reponse" / "Facture_A-102_Sahel.pdf"])
+    out2 = run_analysis(db, case.id, case.revision)
+    db.commit()
+    assert out2.ok, out2                       # v1.8: the version waits for the expert -> no message, no summary
+    assert links_by_label(db, case)["VIR CAP SERVICES"].status == "review" and pending(db, case) == []
+    confirm_rectificative(db, seeded, case)    # the expert confirms A-103-R
     out2 = run_analysis(db, case.id, case.revision)
     db.commit()
     assert out2.ok, out2
@@ -257,10 +276,13 @@ def test_photo_waiting_for_the_cabinet_asks_nothing_of_the_client(db, seeded, mo
     out = run_analysis(db, case.id, case.revision)
     db.commit()
     assert pending(db, case) == []                                     # nothing for the client
-    assert not out.ok and "saisissez" in out.error and "Photo_facture_Sahel.jpg" in out.error
+    assert out.ok and out.error.startswith("En attente de la décision du cabinet : ")   # not a failure (v1.8)
+    assert "saisissez" in out.error and "Photo_facture_Sahel.jpg" in out.error
+    assert "confirmer la version de A-103 (rectificatif A-103-R reçu)" in out.error
     assert links_by_label(db, case)["PRLV SAHEL PAP"].status == "review"
     assert any(s.tool == "attente_cabinet" for s in steps(db, case))
     add(db, seeded, case, [DEMO / "02-reponse" / "Facture_A-102_Sahel.pdf"])
+    confirm_rectificative(db, seeded, case)
     run_analysis(db, case.id, case.revision)
     db.commit()
     [p] = pending(db, case)

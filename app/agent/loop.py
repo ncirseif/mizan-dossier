@@ -958,8 +958,11 @@ class AgentRun:
         if any(it.kind == "pending_photo" for it in facts.cabinet_items) and photos:
             parts.append(f"photo reçue ({photos}), saisissez ses champs puis relancez l'analyse")
         for it in facts.cabinet_items:
-            if it.kind == "pending_version" and it.reason not in parts:
-                parts.append(it.reason)
+            if it.kind == "pending_version":
+                txt = (f"confirmer la version de {it.old_number} (rectificatif {it.number} reçu)" if it.old_number
+                       else f"confirmer la version retenue ({it.number or 'rectificatif'} reçu)")
+                if txt not in parts:
+                    parts.append(txt)
         return " ; ".join(parts) or "décision du cabinet attendue"
 
     def post_checks(self) -> None:

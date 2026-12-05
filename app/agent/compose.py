@@ -36,6 +36,7 @@ class Item:
     sheet: str | None = None             # journal: proof = sheet + cell
     cell: str | None = None
     journal_amount: int | None = None
+    old_number: str | None = None        # pending_version: the version it would replace (never shown to the client)
 
     @property
     def is_journal(self) -> bool:
@@ -104,9 +105,10 @@ def pending_versions(db: Session, case: Case) -> list[dict]:
         for p in fn(db, case) or []:
             old_id = p.get("old_id") or p.get("old_document_id") or p.get("doc_a")
             new_id = p.get("new_id") or p.get("new_document_id") or p.get("doc_b")
-            if old_id and new_id:
+            if old_id and new_id:   # B: {old_document_id, new_document_id, old_name, new_name, old_number, ...}
                 out.append({"old_id": old_id, "new_id": new_id,
-                            "old_number": p.get("old_number"), "new_number": p.get("new_number")})
+                            "old_number": p.get("old_number") or p.get("old_name"),
+                            "new_number": p.get("new_number") or p.get("new_name")})
         return out
     active = list(db.execute(select(Document).where(Document.case_id == case.id, Document.status == DocStatus.ACTIVE,
                                                     Document.family == "invoice")).scalars())
@@ -209,7 +211,8 @@ def build_facts(db: Session, case: Case, review_candidates: dict[int, list[str]]
         base = dict(date=b.op_date.strftime("%d/%m/%Y") if b.op_date else "", label=b.label, debit=b.amount_millimes)
         if link.document_id in pend_docs:   # a rectificative waits for the cabinet's decision: never asked of the client
             p = pend_docs[link.document_id]
-            items.append(Item("pending_version", number=p["new_number"], doc_name=str(p["new_number"]),
+            items.append(Item("pending_version", number=p["new_number"], doc_name=str(p["new_number"] or ""),
+                              old_number=p.get("old_number"),
                               reason=f"rectificatif {p['new_number']} reçu (remplace {p['old_number']}) : "
                                      "confirmation de la version par le cabinet attendue", **base))
             continue
@@ -302,10 +305,12 @@ def facts_text(f: Facts) -> str:
     for it in f.items:
         if it.kind == "pending_photo":
             out.append(f"- À VÉRIFIER PAR LE CABINET : débit du {it.date} « {it.label} » {format_tnd(it.debit)} TND — "
-                       f"photo reçue ({it.doc_name}), saisie du cabinet attendue. NE RIEN DEMANDER AU CLIENT.")
+                       f"photo reçue ({it.doc_name}), saisie du cabinet attendue. NE RIEN DEMANDER AU CLIENT, "
+                       "NE PAS EN PARLER dans l'introduction.")
         elif it.kind == "pending_version":
             out.append(f"- À VÉRIFIER PAR LE CABINET : débit du {it.date} « {it.label} » {format_tnd(it.debit)} TND — "
-                       f"{it.reason}. NE RIEN DEMANDER AU CLIENT.")
+                       f"{it.reason}. NE RIEN DEMANDER AU CLIENT, NE PAS EN PARLER dans l'introduction "
+                       "(ni numéro, ni « version »).")
         elif it.is_journal:
             out.append(f"- JOURNAL ({_journal_kind_fr(it)}) : {_journal_where(it)} : " + (
                 f"journal {format_tnd(it.journal_amount)} TND" if it.journal_amount is not None else "montant illisible")
@@ -468,14 +473,45 @@ def verify_intro(f: Facts, subject: str, intro: str, kind: str = "reminder") -> 
         problems.append("numéro(s) de facture inventé(s) : " + ", ".join(sorted(bad_numbers)))
     if any(it.kind == "review" for it in f.items) and re.search(r"rattach|associ", intro, re.I):
         problems.append("l'introduction affirme un rattachement alors que le choix revient au client")
+    cab = cabinet_mention(f, intro)
+    if cab:
+        problems.append(f"l'introduction parle d'une décision du cabinet ({cab}) : rien n'est demandé au client")
     return problems
+
+
+_VERSION_WORDS = re.compile(r"\bversions?\b|rectifi|تصحيحي|نسخة", re.I)
+_PHOTO_WORDS = re.compile(r"\bphotos?\b|صورة|تصوير", re.I)
+
+
+def cabinet_mention(f: Facts, text: str) -> str | None:
+    """A document waiting for the CABINET's decision (version to confirm, photo to type in) must never reach the
+    client's message, not even through the model's intro sentence (« Veuillez confirmer la version de A-103-R »).
+    Blocks: its numbers / file name (unless the client is asked about that same document elsewhere), and the words
+    « version / rectificatif » (resp. « photo » when no unreadable photo is asked of the client)."""
+    cab = f.cabinet_items
+    if not cab:
+        return None
+    asked = set()
+    for it in f.client_items:
+        asked |= {x for x in [it.number, it.doc_name, *it.candidates] if x}
+    for it in cab:
+        for name in (it.number, it.old_number, it.doc_name):
+            for n in (name or "").split(", "):
+                if n and n not in asked and n.lower() in text.lower():
+                    return f"« {n} »"
+    if any(it.kind == "pending_version" for it in cab) and _VERSION_WORDS.search(text):
+        return "version / rectificatif à confirmer"
+    if any(it.kind == "pending_photo" for it in cab) and not any(it.kind == "unreadable" for it in f.client_items) \
+            and _PHOTO_WORDS.search(text):
+        return "photo en attente de saisie"
+    return None
 
 
 def template_reminder(f: Facts, intro: str | None = None, subject: str | None = None) -> tuple[str, str]:
     L = f.lang
     per = _period_label(f.period, L)
     subj = subject_for("reminder", f)   # built by the code (the model's suggestion is only traced)
-    if f.journal_only:
+    if f.journal_only and not f.cabinet_items:   # a line still waiting for the cabinet is not « justified » yet
         default = _t(L, f"Toutes vos opérations bancaires {per} sont justifiées par vos factures. Seul votre journal "
                         "des achats présente encore un écart :",
                      f"All your bank operations {per} are matched with your invoices. Only your purchase journal "

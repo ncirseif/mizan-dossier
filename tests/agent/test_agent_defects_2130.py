@@ -6,7 +6,8 @@ from sqlalchemy import select
 from app.agent.service import run_analysis
 from app.core.models import Document, DocStatus
 from tests.agent.fakes import install_fake_model
-from tests.agent.test_agent_scenario import DEMO, START, add, links_by_label, make_case, pending
+from tests.agent.test_agent_scenario import (DEMO, START, add, confirm_rectificative, links_by_label, make_case,
+                                             pending)
 
 REQ = "Choufli novembre, chnouma les factures elli ne9sin ?"
 ANSWER = [DEMO / "02-reponse" / "Facture_A-103-R_Cap_rectificative.pdf", DEMO / "02-reponse" / "Facture_A-102_Sahel.pdf"]
@@ -42,6 +43,8 @@ def test_subject_is_built_by_the_code_from_kind_and_period(db, seeded, monkeypat
     assert p.subject == "Pièces manquantes et écarts — novembre 2026"
     add(db, seeded, case, ANSWER)
     _run(db, case)
+    confirm_rectificative(db, seeded, case)
+    _run(db, case)
     [p] = pending(db, case)
     assert p.subject == "Dossier complet — novembre 2026" and "Choufli" not in p.subject
 
@@ -75,6 +78,8 @@ def test_text_only_answer_gets_the_exact_next_call(db, seeded, monkeypatch):
 def test_summary_totals_appear_once(db, seeded, monkeypatch):
     install_fake_model(monkeypatch, intro="Votre dossier est complet : total payé 2 026,000 TND, HT 1 700,000 TND.")
     case = make_case(db, seeded, START + ANSWER, request=REQ)
+    _run(db, case)
+    confirm_rectificative(db, seeded, case)
     _run(db, case)
     [p] = pending(db, case)
     assert p.kind == "summary"

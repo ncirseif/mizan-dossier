@@ -18,7 +18,8 @@ from app.agent.service import run_analysis
 from app.core.models import AgentStep, JournalLine
 from tests.agent import journal_stub
 from tests.agent.fakes import install_fake_model
-from tests.agent.test_agent_scenario import DEMO, START, add, links_by_label, make_case, pending
+from tests.agent.test_agent_scenario import (DEMO, START, add, confirm_rectificative, links_by_label, make_case,
+                                             pending)
 
 J1 = DEMO / "01-depart" / "journal_achats_novembre.xlsx"
 J2 = DEMO / "02-reponse" / "journal_achats_novembre_v2.xlsx"
@@ -93,6 +94,8 @@ def test_three_of_three_but_journal_gap_asks_only_for_the_journal_then_summary(d
     assert p.kind == "reminder" and "239,000" in p.body          # grouped: invoice problems + journal
 
     add(db, seeded, case, ANSWER)
+    _run(db, case)                                                   # A-103-R waits for the expert (v1.8)
+    confirm_rectificative(db, seeded, case)
     out = _run(db, case)
     assert out.ok
     assert {k: v.status for k, v in links_by_label(db, case).items()} == {
@@ -120,6 +123,8 @@ def test_duplicated_journal_line_is_reported(db, seeded, monkeypatch, journal_mo
     install_fake_model(monkeypatch)
     case = make_case(db, seeded, START + ANSWER + [JDUP])
     _run(db, case)
+    confirm_rectificative(db, seeded, case)
+    _run(db, case)
     [p] = pending(db, case)
     assert p.kind == "reminder" and "Journal des achats" in p.subject
     assert "D5" in p.body and "deux fois" in p.body
@@ -129,6 +134,8 @@ def test_without_b_journal_module_the_agent_still_works(db, seeded, monkeypatch)
     install_fake_model(monkeypatch)
     monkeypatch.setitem(sys.modules, "app.dossiers.journal", None)   # import -> ImportError
     case = make_case(db, seeded, START + ANSWER + [J1])
+    _run(db, case)
+    confirm_rectificative(db, seeded, case)
     out = _run(db, case)
     assert out.ok
     assert any(s.tool == "read_journal" and "absent" in s.output_summary for s in _trace(db, case))

@@ -26,6 +26,9 @@ from app.core.contracts import AnalysisOutcome
 from app.core.models import Case
 
 
+WAITING_CABINET_PREFIX = "En attente de la décision du cabinet : "
+
+
 def run_analysis(db: Session, case_id: int, revision: int) -> AnalysisOutcome:
     from app.dossiers.service import StaleRevision
 
@@ -62,12 +65,15 @@ def run_analysis(db: Session, case_id: int, revision: int) -> AnalysisOutcome:
                                error=f"{msg} — revue manuelle (pièces lues et rapprochements conservés)",
                                llm_used=False)
     cost = _record_cost(run, case_id, u0)
-    if run.waiting_cabinet:   # photo waiting for the cabinet's entry and nothing else to ask the client
+    if run.waiting_cabinet:
+        # Version to confirm / photo to type in, and nothing to ask the client. NOT a failure: the analysis is
+        # complete, the next move is the cabinet's. ok=True, no proposal, and `error` carries the status line
+        # (stable prefix WAITING_CABINET_PREFIX, for B's run_analysis_job and the queue). No fallback ran.
+        status = f"{WAITING_CABINET_PREFIX}{run.waiting_cabinet} (aucune demande au client)"
         log_event(db, actor="agent", action="agent.waiting_cabinet", case_id=case_id,
-                  inputs={"revision": revision, "steps": run.step_no})
-        return AnalysisOutcome(case_id=case_id, revision=revision, ok=False, steps=run.step_no, intent=run.intent,
-                               period=run.period, llm_used=run.llm_used,
-                               error=f"À vérifier par le cabinet : {run.waiting_cabinet} (aucune demande au client)")
+                  inputs={"revision": revision, "steps": run.step_no}, result=status[:200])
+        return AnalysisOutcome(case_id=case_id, revision=revision, ok=True, steps=run.step_no, intent=run.intent,
+                               period=run.period, llm_used=not run.rule_completed, error=status)
     llm_used = run.llm_used and not run.rule_completed
     log_event(db, actor="agent", action="agent.analysis", case_id=case_id,
               inputs={"revision": revision, "steps": run.step_no, "model_calls": run.turns,

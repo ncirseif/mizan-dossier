@@ -1,4 +1,82 @@
-# C (agent) — results and requests · v1.7 + C (6 Dec 2026, 00:30 delivery)
+# C (agent) — results and requests · v1.8 + C (6 Dec 2026, 01:15 delivery)
+
+`python -m pytest -q` → **219 passed, 2 failed**. The 2 failures are D's (`tests/ui/test_pages.py::
+test_version_diff_and_stale_proposal`, `::test_confirm_version_calls_b_with_reason_then_restarts`). They already
+failed on the untouched v1.8 zip and do not come from C. All 54 tests in `tests/agent/` are green.
+
+## v1.8 — 1. The 7 red tests now use B's real rule
+- New helper `tests/agent/test_agent_scenario.py::confirm_rectificative` calls **B's real
+  `service.confirm_version(db, expert, case, <A-103-R>, "Rectificatif vérifié")`** after A-103-R is read, then the
+  test relaunches the analysis. Before the confirmation, the tests now also check `VIR CAP SERVICES` = `review` and
+  that no summary is proposed.
+- `test_agent_version_rejection.py` no longer simulates B (no monkeypatch of `resolve_versions`). It uses
+  `checks.pending_versions` and `service.last_rejection` as delivered. Their key names match the agent's code
+  (`old_document_id`/`new_document_id`/`old_number`/`new_number`; `{proposal_id, kind, reason, …}`).
+
+## v1.8 — 2. The two defects seen with the real model
+1. **The intro talked about the version waiting for the cabinet** (« Veuillez confirmer la version de A-103-R… »).
+   `compose.verify_intro` → new `compose.cabinet_mention()`: an intro is refused when it names a document waiting
+   for the cabinet's decision (number, old number, file name), or says « version / rectificati… »
+   (« photo » for a photo waiting to be typed in). The code template is used instead, and the trace says « gabarit
+   (introduction du modèle rejetée : l'introduction parle d'une décision du cabinet …) ». The model is also told « NE
+   PAS EN PARLER dans l'introduction ». When a line still waits for the cabinet, the journal-only template no longer
+   says « Toutes vos opérations bancaires … sont justifiées ».
+   Tests: `test_model_intro_about_the_pending_version_never_reaches_the_client`, `test_cabinet_mention_unit`.
+2. **Waiting for the cabinet's decision is not a failure.** `run_analysis` now returns **`ok=True`**, no proposal,
+   `llm_used=True` (no fallback ran, so no « IA indisponible » banner), and this status line in `error`:
+   **`En attente de la décision du cabinet : confirmer la version de A-103 (rectificatif A-103-R reçu) (aucune demande
+   au client)`**. The prefix is the constant `app.agent.service.WAITING_CABINET_PREFIX`. For a photo waiting to be
+   typed in, the same line says « photo reçue (…), saisissez ses champs puis relancez l'analyse ». Trace step:
+   `attente_cabinet`. Test: `test_pending_rectificative_alone_is_a_clear_cabinet_status_not_a_failure`.
+
+### ⚠ For 7nech (B), copy to Saif — needed for defect 2 to reach the screen
+`app/dossiers/service.py::run_analysis_job` reads `outcome.error` only when `not outcome.ok`. With `ok=True` and no
+proposal, it falls to the last `else` and writes « Analyse terminée sans proposition : revue manuelle ». Measured
+with the real model: case `manual_review` · « Analyse terminée sans proposition : revue manuelle », so the agent's
+status line is lost. Exact change (add a branch between `elif pending:` and `else:`):
+```python
+        from app.agent.service import WAITING_CABINET_PREFIX   # next to the local import of run_analysis
+        ...
+        elif pending:
+            set_status(db, case, CaseStatus.WAITING_VALIDATION, "agent")
+        elif outcome.error and outcome.error.startswith(WAITING_CABINET_PREFIX):
+            # not a breakdown: the next move is the cabinet's (confirm a version / type in a photo)
+            set_status(db, case, CaseStatus.WAITING_VALIDATION, "agent", outcome.error)
+        else:
+            ...
+```
+Why `WAITING_VALIDATION`: NEXT-Bilel-C §2.2 says « ok=True avec un statut clair … (pas de bandeau « IA
+indisponible », **pas de revue manuelle**) ». `CaseStatus` is frozen (A), and `WAITING_VALIDATION` is the only
+status that isn't manual review and still means the cabinet has to act. Checked in v1.8: `_TRANSITIONS` allows
+analyzing → waiting_validation and waiting_validation → received (what `confirm_version` does), and → analyzing
+(relaunch). The queue text is « attend votre validation », which is correct. `decide()` is never reached without a
+proposal. One wording point for D: the client text for this status is « Votre comptable relit la réponse avant de
+vous l'envoyer. » This is close enough, but D may prefer « Votre comptable vérifie une pièce ». If Saif prefers
+another status, it is his call (A owns `CaseStatus`).
+
+### For Soussia (D)
+- With `ok=True`, `llm_used=True`: no « IA indisponible ». Suggested: when the case is `waiting_validation` with no
+  pending proposal and its reason starts with « En attente de la décision du cabinet », show the reason as an action
+  for the expert, next to the « Confirmer la version » form, not as an error and not as an empty decision panel.
+- Your 2 red tests above are yours (B's new rule).
+
+## v1.8 — 3. Full path with the REAL model (qwen3:8b, this laptop, real `mark_analyzing` + `run_analysis_job`)
+| Step | Time | Result |
+|---|---|---|
+| 1 first upload (CSV + A-101 + A-103 + journal) | 44 s | 1/3 · reminder « Pièces manquantes et écarts » (approved) |
+| 2 photo Sahel | 20 s | 1/3 · reminder « Écarts à régulariser » (photo not asked of the client) |
+| 3 photo typed in by the expert | 20 s | 2/3 · reminder |
+| 4 PDF A-102 (duplicate of the photo) | 23 s | 2/3 · reminder |
+| 5 **A-103-R received, version to confirm** | 21 s | 2/3 · **journal-only reminder, no mention of A-103-R / version** ✓ |
+| 5b **version confirmed** (`confirm_version`) | 18 s | **3/3** · journal-only reminder (approved) |
+| 6 journal v2 | 22 s | 3/3 · journal_open 0 · **summary « Dossier complet — novembre 2026 », 2 026,000 TND** |
+| Total | **169 s for 7 analyses** | 55 model calls · 77 102 tokens in · 2 039 out · 0 TND |
+| Rectificative alone (nothing for the client) | 19 s | agent `ok=True`, no proposal, status line above (B's job still writes the generic reason: see request) |
+| Refusal « trop long, une phrase d'intro suffit » (B's real `last_rejection`) | 21 s | intro 112 → 27 characters, fact lines identical, `refus_precedent` in the trace ✓ |
+
+---
+
+# v1.7 + C (6 Dec 2026, 00:30 delivery) — history (where it differs, the v1.8 section above wins)
 
 All measured with the REAL model (qwen3:8b, Ollama on C's laptop, RTX 4050 6 GB), real workflow
 (`mark_analyzing` + `run_analysis_job`), throwaway databases. Fake-model tests: 52 in `tests/agent/` (all green).

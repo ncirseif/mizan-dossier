@@ -1,6 +1,5 @@
-"""v1.7: rectificative waiting for the cabinet's decision + refusal reason guiding the next proposal. Owner: C.
-Fake model, no network. B's new behaviour (both versions stay active until confirm_version) is simulated by
-turning off the automatic supersede of resolve_versions; the agent code is the real one."""
+"""Rectificative waiting for the cabinet's decision + refusal reason guiding the next proposal. Owner: C.
+Fake model, no network. Since v1.8 B's real rule is used: both versions stay active until service.confirm_version."""
 from __future__ import annotations
 
 import json
@@ -8,12 +7,13 @@ import json
 from sqlalchemy import select
 
 from app.agent import llm
-from app.agent.service import run_analysis
+from app.agent.service import WAITING_CABINET_PREFIX, run_analysis
 from app.core.contracts import DecisionIn
-from app.core.models import AgentStep, Document, DocStatus
-from app.dossiers import checks, service
+from app.core.models import AgentStep
+from app.dossiers import service
 from tests.agent.fakes import install_fake_model
-from tests.agent.test_agent_scenario import DEMO, START, add, links_by_label, make_case, pending
+from tests.agent.test_agent_scenario import (DEMO, START, add, confirm_rectificative, links_by_label, make_case,
+                                             pending)
 
 J1 = DEMO / "01-depart" / "journal_achats_novembre.xlsx"
 RECT = DEMO / "02-reponse" / "Facture_A-103-R_Cap_rectificative.pdf"
@@ -34,19 +34,9 @@ def _trace(db, case):
                                   .order_by(AgentStep.id)).scalars()]
 
 
-def _confirm(db, seeded, case, keep_name):
-    """What B's confirm_version does: the other version -> superseded (never deleted), revision + 1."""
-    docs = {d.original_name: d for d in db.execute(select(Document).where(Document.case_id == case.id)).scalars()}
-    old = docs["Facture_A-103_Cap.pdf"]
-    old.status, old.status_reason = DocStatus.SUPERSEDED, f"Version écartée par l'expert (retenue : {keep_name})"
-    service.bump_revision(db, case, "user:expert", "version confirmée")
-    db.commit()
-
-
-# ---- 1. rectificative waiting for the cabinet's decision -------------------------------------------
+# ---- 1. rectificative waiting for the cabinet's decision (B's real rule since v1.8) ----------------------
 def test_pending_rectificative_asks_nothing_and_blocks_the_summary_journal_reminder_stays(db, seeded, monkeypatch):
     install_fake_model(monkeypatch)
-    monkeypatch.setattr(checks, "resolve_versions", lambda db, case, actor="agent": [])   # B: decision required
     case = make_case(db, seeded, START + [J1])
     _run(db, case)
     add(db, seeded, case, [RECT, A102])
@@ -61,7 +51,8 @@ def test_pending_rectificative_asks_nothing_and_blocks_the_summary_journal_remin
     assert "D4" in p.body and "100,000" in p.body
     assert all(not s.output_summary.startswith("Proposition summary") for s in tr)
 
-    _confirm(db, seeded, case, "A-103-R")                                       # the expert decides
+    assert links_by_label(db, case)["VIR CAP SERVICES"].status == "review"
+    confirm_rectificative(db, seeded, case)                                    # the expert decides (B's real code)
     out = _run(db, case)
     lk = links_by_label(db, case)
     assert {k: v.status for k, v in lk.items()} == {"VIR ATLAS ATEL": "justified", "PRLV SAHEL PAP": "justified",
@@ -71,14 +62,49 @@ def test_pending_rectificative_asks_nothing_and_blocks_the_summary_journal_remin
     assert not any(s.tool == "version_a_confirmer" for s in _trace(db, case))
 
 
-def test_pending_rectificative_alone_means_no_client_message(db, seeded, monkeypatch):
+def test_pending_rectificative_alone_is_a_clear_cabinet_status_not_a_failure(db, seeded, monkeypatch):
+    """Defect 2 (v1.8): nothing to ask the client, a version to confirm -> ok=True (no « IA indisponible », not a
+    breakdown), no proposal, status line with a stable prefix for B's run_analysis_job and the queue."""
     install_fake_model(monkeypatch)
-    monkeypatch.setattr(checks, "resolve_versions", lambda db, case, actor="agent": [])
     case = make_case(db, seeded, START + [RECT, A102])
     out = _run(db, case)
     assert pending(db, case) == []                                          # never asked of the client
-    assert not out.ok and "rectificatif A-103-R reçu" in out.error and "aucune demande au client" in out.error
+    assert out.ok and out.llm_used and out.proposal_ids == []
+    assert out.error == (f"{WAITING_CABINET_PREFIX}confirmer la version de A-103 (rectificatif A-103-R reçu) "
+                         "(aucune demande au client)")
     assert any(s.tool == "attente_cabinet" for s in _trace(db, case))
+    assert not any(s.tool == "complete_par_regle" for s in _trace(db, case))   # no fallback ran
+
+
+def test_model_intro_about_the_pending_version_never_reaches_the_client(db, seeded, monkeypatch):
+    """Defect 1 (v1.8, real qwen3): the intro said « Veuillez confirmer la version de la facture A-103-R… ».
+    The code drops the intro (template) when it mentions a document waiting for the cabinet's decision."""
+    install_fake_model(monkeypatch, intro="Veuillez confirmer la version de la facture A-103-R et nous renvoyer "
+                                          "votre journal des achats corrigé.")
+    case = make_case(db, seeded, START + [J1])
+    _run(db, case)
+    add(db, seeded, case, [RECT, A102])
+    _run(db, case)
+    [p] = pending(db, case)
+    assert p.kind == "reminder" and "D4" in p.body
+    assert "A-103-R" not in p.body and "version" not in p.body.lower() and "rectifi" not in p.body.lower()
+    assert "sont justifiées" not in p.body        # one line still waits for the cabinet: not « all justified »
+    assert any("décision du cabinet" in s.output_summary and s.output_summary.startswith("Proposition reminder")
+               for s in _trace(db, case))
+
+
+def test_cabinet_mention_unit():
+    from app.agent import compose
+    f = compose.Facts("fr", "2026-11", [compose.Item("pending_version", number="A-103-R", old_number="A-103",
+                                                     doc_name="A-103-R"),
+                                        compose.Item("journal_conflict", candidates=["A-101"])],
+                      0, [], {}, set(), {"A-103", "A-103-R", "A-101"}, set())
+    assert compose.cabinet_mention(f, "Merci de confirmer la facture A-103.")
+    assert compose.cabinet_mention(f, "Please confirm which version applies.")
+    assert compose.cabinet_mention(f, "Merci de nous renvoyer le journal corrigé (A-101).") is None
+    f.items[0] = compose.Item("pending_photo", doc_name="Photo_facture_Sahel.jpg")
+    assert compose.cabinet_mention(f, "Votre photo est floue.")
+    assert compose.cabinet_mention(f, "Merci de nous renvoyer le journal corrigé.") is None
 
 
 # ---- 2. refusal reason guides the next proposal; facts never change -------------------------------------
