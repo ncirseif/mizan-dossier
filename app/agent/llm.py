@@ -113,9 +113,15 @@ def _parse_args(raw) -> dict:
         return {"_invalid_json": str(raw)[:500]}
 
 
-def _chat_openai(system, messages, tools, max_tokens, transport=None) -> LLMResponse:
-    body: dict[str, Any] = {"model": settings.llm_model, "messages": _to_openai_messages(system, messages),
+def _chat_openai(system, messages, tools, max_tokens, transport=None, model=None, json_mode=False) -> LLMResponse:
+    body: dict[str, Any] = {"model": model or settings.llm_model, "messages": _to_openai_messages(system, messages),
                             "temperature": 0, "max_tokens": max_tokens}
+    if json_mode and not tools:
+        body["response_format"] = {"type": "json_object"}
+    if settings.llm_provider == "ollama":
+        # qwen3 "thinks" in hidden tokens by default and Ollama ignores "/no_think" on /v1: this really disables
+        # it (measured on an RTX 4050: 8.4 s -> 3.8 s for a short answer). The agent does not need it.
+        body["reasoning_effort"] = "none"
     if tools:
         body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                            "parameters": t["parameters"]}} for t in tools]
@@ -125,14 +131,15 @@ def _chat_openai(system, messages, tools, max_tokens, transport=None) -> LLMResp
         headers["Authorization"] = f"Bearer {settings.llm_api_key}"
     url = settings.llm_base_url.rstrip("/") + "/chat/completions"
     try:
-        with httpx.Client(timeout=settings.agent_timeout_s, transport=transport) as client:
+        # short connect timeout: a sleeping/absent model laptop on the hotspot -> manual review in seconds, not minutes
+        with httpx.Client(timeout=httpx.Timeout(settings.agent_timeout_s, connect=5.0), transport=transport) as client:
             r = client.post(url, json=body, headers=headers)
-    except httpx.ConnectError as e:
+    except (httpx.ConnectError, httpx.ConnectTimeout) as e:
         raise LLMUnavailable(f"Modèle injoignable ({endpoint_label()}) : vérifiez le réseau / Ollama") from e
     except httpx.TimeoutException as e:
         raise LLMUnavailable("Le modèle met trop de temps à répondre : revue manuelle") from e
     if r.status_code == 404:
-        raise LLMUnavailable(f"Modèle « {settings.llm_model} » introuvable sur {endpoint_label()} (ollama pull ?)")
+        raise LLMUnavailable(f"Modèle « {model or settings.llm_model} » introuvable sur {endpoint_label()} (ollama pull ?)")
     if r.status_code in (401, 403):
         raise LLMUnavailable("Clé API refusée : revue manuelle")
     if r.status_code == 429:
@@ -146,11 +153,14 @@ def _chat_openai(system, messages, tools, max_tokens, transport=None) -> LLMResp
                       arguments=_parse_args((tc.get("function") or {}).get("arguments")))
              for i, tc in enumerate(msg.get("tool_calls") or [])]
     text = _THINK.sub("", msg.get("content") or "").strip()
+    usage = data.get("usage") or {}
+    if usage.get("prompt_tokens"):
+        log.info("llm tokens prompt=%s completion=%s", usage.get("prompt_tokens"), usage.get("completion_tokens"))
     return LLMResponse(text=text, tool_calls=calls, stop_reason=choice.get("finish_reason") or "")
 
 
 # ---- Anthropic (optional) -----------------------------------------------------------------
-def _chat_anthropic(system, messages, tools, max_tokens) -> LLMResponse:
+def _chat_anthropic(system, messages, tools, max_tokens, model=None) -> LLMResponse:
     import anthropic
 
     if not settings.anthropic_api_key:
@@ -180,7 +190,7 @@ def _chat_anthropic(system, messages, tools, max_tokens) -> LLMResponse:
     client = anthropic.Anthropic(api_key=settings.anthropic_api_key, timeout=60.0, max_retries=2)
     try:
         resp = client.beta.messages.create(
-            model=settings.llm_model, max_tokens=max_tokens, system=system, messages=conv, tools=a_tools,
+            model=model or settings.llm_model, max_tokens=max_tokens, system=system, messages=conv, tools=a_tools,
             output_config={"effort": settings.llm_effort},
             betas=["server-side-fallback-2026-07-01"], fallbacks="default")
     except anthropic.AuthenticationError as e:
@@ -200,16 +210,20 @@ def _chat_anthropic(system, messages, tools, max_tokens) -> LLMResponse:
 
 # ---- Public entry point -------------------------------------------------------------------
 def chat(*, system: str, messages: list[dict], tools: list[dict] | None = None,
-         case_id: int | None = None, max_tokens: int = 4000, transport=None) -> LLMResponse:
-    """One model call in the neutral format (see module docstring). Raises LLMUnavailable."""
-    record_payload(case_id, {"model": settings.llm_model, "system": system, "messages": messages,
+         case_id: int | None = None, max_tokens: int = 4000, transport=None,
+         model: str | None = None, json_mode: bool = False) -> LLMResponse:
+    """One model call in the neutral format (see module docstring). Raises LLMUnavailable.
+
+    model: override (e.g. the vision model); json_mode: ask for a bare JSON object (OpenAI-compatible only)."""
+    record_payload(case_id, {"model": model or settings.llm_model, "system": system, "messages": messages,
                              "tools": [t["name"] for t in tools or []]})
     t0 = time.monotonic()
     if settings.llm_provider == "anthropic":
-        res = _chat_anthropic(system, messages, tools, max_tokens)
+        res = _chat_anthropic(system, messages, tools, max_tokens, model=model)
     else:
-        res = _chat_openai(system, messages, tools, max_tokens, transport=transport)
+        res = _chat_openai(system, messages, tools, max_tokens, transport=transport, model=model,
+                           json_mode=json_mode)
     res.latency_s = round(time.monotonic() - t0, 2)
-    log.info("llm %s %s %.1fs tools=%s", settings.llm_provider, settings.llm_model, res.latency_s,
+    log.info("llm %s %s %.1fs tools=%s", settings.llm_provider, model or settings.llm_model, res.latency_s,
              [c.name for c in res.tool_calls])
     return res

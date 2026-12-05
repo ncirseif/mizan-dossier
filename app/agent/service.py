@@ -3,48 +3,66 @@
 CONTRACT (do not change the signature):
     run_analysis(db, case_id, revision) -> AnalysisOutcome
 
-Called in a background job by app.dossiers.service.run_analysis_job. It must:
-  1. read the case documents of this revision (bank CSV -> BankLine rows; invoices -> ExtractedField rows
-     with page + quote),
-  2. run the tool loop with the LLM (see team/TASK-C-Agent.md), using app.dossiers.checks for every
-     arithmetic / matching decision, and write an AgentStep row for every tool call,
-  3. create proposals ONLY through app.dossiers.service.create_proposal(..., revision=revision)
-     (it raises StaleRevision if the case changed: stop quietly),
-  4. never send anything, never write Message/Export rows, never call decide().
-
-THIS FILE IS A STUB written by A so the rest of the app works from the first zip.
-It does NOT read documents. C replaces it entirely.
+Called in a background job by app.dossiers.service.run_analysis_job:
+  1. reads the case documents (bank CSV -> BankLine; invoices -> ExtractedField with page + quote),
+  2. runs the tool loop with the model (app/agent/loop.py), every decision of status/amount through
+     app.dossiers.checks, one AgentStep per tool call,
+  3. creates proposals ONLY through app.dossiers.service.create_proposal(..., revision=revision)
+     (StaleRevision -> stop quietly),
+  4. never sends anything, never writes Message/Export, never calls decide().
+Model down (LLMUnavailable) -> ok=False with a readable message: manual review, what was read is kept.
 """
 from __future__ import annotations
 
-import json
+import time
 
 from sqlalchemy.orm import Session
 
+from app.agent.llm import LLMUnavailable
+from app.agent.loop import AgentRun
 from app.core.audit import log_event
 from app.core.contracts import AnalysisOutcome
-from app.core.models import AgentStep, Case, ProposalKind
+from app.core.models import Case
 
 
 def run_analysis(db: Session, case_id: int, revision: int) -> AnalysisOutcome:
-    from app.dossiers.service import StaleRevision, create_proposal
+    from app.dossiers.service import StaleRevision
 
     case = db.get(Case, case_id)
     if case is None:
         return AnalysisOutcome(case_id=case_id, revision=revision, ok=False, error="Dossier introuvable")
-    db.add(AgentStep(case_id=case_id, revision=revision, step_no=1, tool="stub",
-                     input_json=json.dumps({"case_id": case_id}),
-                     output_summary="[STUB] Agent non implémenté : aucune lecture de document.",
-                     rationale="Bouchon d'intégration (module C à venir)"))
+    if case.revision != revision:
+        return AnalysisOutcome(case_id=case_id, revision=revision, ok=False,
+                               error="Dossier modifié avant l'analyse : une nouvelle analyse est nécessaire")
+    t0 = time.monotonic()
+    run = AgentRun(db, case, revision)
     try:
-        p = create_proposal(
-            db, case, ProposalKind.CLARIFICATION,
-            subject="[STUB] Votre dossier",
-            body="[STUB — texte de test, pas une vraie analyse]\nBonjour, nous avons bien reçu vos pièces.",
-            revision=revision,
-        )
+        run.prepare()
+        if run.llm_down:
+            raise LLMUnavailable(run.llm_down)
+        run.loop()
+        if not run.proposal_ids:
+            run.complete_by_rules(propose=True, why=run.stop_reason or "le modèle n'a pas fait de proposition")
+        run.post_checks()
     except StaleRevision:
-        return AnalysisOutcome(case_id=case_id, revision=revision, ok=False, error="Dossier modifié pendant l'analyse")
-    log_event(db, actor="agent", action="agent.stub_run", case_id=case_id, inputs={"revision": revision})
-    return AnalysisOutcome(case_id=case_id, revision=revision, ok=True, steps=1, proposal_ids=[p.id],
-                           llm_used=False)
+        log_event(db, actor="agent", action="agent.stale", case_id=case_id, inputs={"revision": revision})
+        return AnalysisOutcome(case_id=case_id, revision=revision, ok=False, steps=run.step_no,
+                               error="Dossier modifié pendant l'analyse : une nouvelle analyse est nécessaire")
+    except LLMUnavailable as e:
+        msg = (str(e) or "Modèle indisponible").replace(" : revue manuelle", "")
+        run.complete_by_rules(propose=False, why=f"modèle indisponible : {msg}")
+        run.post_checks()
+        log_event(db, actor="agent", action="agent.llm_unavailable", case_id=case_id,
+                  inputs={"revision": revision, "steps": run.step_no}, result=msg[:200])
+        return AnalysisOutcome(case_id=case_id, revision=revision, ok=False, steps=run.step_no,
+                               intent=run.intent, period=run.period if not case.period else None,
+                               error=f"{msg} — revue manuelle (pièces lues et rapprochements conservés)",
+                               llm_used=False)
+    llm_used = run.llm_used and not run.rule_completed
+    log_event(db, actor="agent", action="agent.analysis", case_id=case_id,
+              inputs={"revision": revision, "steps": run.step_no, "model_calls": run.turns,
+                      "proposals": run.proposal_ids, "llm_used": llm_used, "rule_completed": run.rule_completed,
+                      "seconds": round(time.monotonic() - t0, 1)})
+    return AnalysisOutcome(case_id=case_id, revision=revision, ok=True, steps=run.step_no,
+                           proposal_ids=run.proposal_ids, intent=run.intent,
+                           period=run.period if not case.period else None, llm_used=llm_used)

@@ -8,6 +8,15 @@ from app.dossiers import service
 from tests.conftest import login
 from tests.core.test_security import PDF
 
+import pytest  # noqa: E402
+from tests.agent.fakes import install_fake_model  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fake_model(monkeypatch):
+    """Real agent + reactive fake model (no network): the case gets a real pending proposal (REQUESTS-C #1)."""
+    install_fake_model(monkeypatch)
+
 
 def _case_with_pending_proposal(c, cs):
     case_id = c.post("/api/cases", data={"request_text": "Novembre", "period": "2026-11"},
