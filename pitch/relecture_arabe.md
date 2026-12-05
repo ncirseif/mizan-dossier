@@ -1,6 +1,6 @@
 # Relecture arabe et darija — `app/ui/i18n.py`
 
-Source relue : [i18n.py](file:///c:/Users/ilyes/Downloads/mizan-v0/app/ui/i18n.py).
+Source relue : [i18n.py](../app/ui/i18n.py).
 
 ---
 

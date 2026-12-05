@@ -1,12 +1,12 @@
 # Fiche de vérité — Scénario démo Mizan (Novembre 2026)
 
 Sources vérifiées directement :
-- [releve_bancaire_novembre.csv](file:///c:/Users/ilyes/Downloads/mizan-v0/demo/01-depart/releve_bancaire_novembre.csv)
-- [Facture_A-101_Atlas.pdf](file:///c:/Users/ilyes/Downloads/mizan-v0/demo/01-depart/Facture_A-101_Atlas.pdf)
-- [Facture_A-103_Cap.pdf](file:///c:/Users/ilyes/Downloads/mizan-v0/demo/01-depart/Facture_A-103_Cap.pdf)
-- [Photo_facture_Sahel.jpg](file:///c:/Users/ilyes/Downloads/mizan-v0/demo/02-reponse/Photo_facture_Sahel.jpg)
-- [Facture_A-102_Sahel.pdf](file:///c:/Users/ilyes/Downloads/mizan-v0/demo/02-reponse/Facture_A-102_Sahel.pdf)
-- [Facture_A-103-R_Cap_rectificative.pdf](file:///c:/Users/ilyes/Downloads/mizan-v0/demo/02-reponse/Facture_A-103-R_Cap_rectificative.pdf)
+- [releve_bancaire_novembre.csv](../demo/01-depart/releve_bancaire_novembre.csv)
+- [Facture_A-101_Atlas.pdf](../demo/01-depart/Facture_A-101_Atlas.pdf)
+- [Facture_A-103_Cap.pdf](../demo/01-depart/Facture_A-103_Cap.pdf)
+- [Photo_facture_Sahel.jpg](../demo/02-reponse/Photo_facture_Sahel.jpg)
+- [Facture_A-102_Sahel.pdf](../demo/02-reponse/Facture_A-102_Sahel.pdf)
+- [Facture_A-103-R_Cap_rectificative.pdf](../demo/02-reponse/Facture_A-103-R_Cap_rectificative.pdf)
 
 Tous les montants sont exprimés en **TND** (3 décimales / millimes).
 

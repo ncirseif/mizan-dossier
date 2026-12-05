@@ -1,6 +1,6 @@
 # Mesure d'impact — Lot de 25 lignes (`demo/batch/`)
 
-Protocole honnête (`n = 1`, données 100 % fictives) sur le lot [releve_bancaire_novembre_25_lignes.csv](file:///c:/Users/ilyes/Downloads/mizan-v1-pitch/demo/batch/releve_bancaire_novembre_25_lignes.csv) et les 24 factures PDF de [demo/batch/](file:///c:/Users/ilyes/Downloads/mizan-v1-pitch/demo/batch/).
+Protocole honnête (`n = 1`, données 100 % fictives) sur le lot [releve_bancaire_novembre_25_lignes.csv](../demo/batch/releve_bancaire_novembre_25_lignes.csv) et les 24 factures PDF de [demo/batch/](../demo/batch/).
 
 ---
 
