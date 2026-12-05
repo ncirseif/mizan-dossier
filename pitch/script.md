@@ -14,12 +14,12 @@ Rôles sur scène :
 > « Trois paiements fournisseurs, deux factures. Combien peut-on justifier ?
 >
 > *(Pause 2 secondes — passer à la Slide 2)*
->
+>   
 > En apparence, deux sur trois. En réalité, un seul.
 >
 > Dans un cabinet comptable tunisien, chaque mois, un collaborateur ouvre le relevé bancaire ligne par ligne. Il cherche les factures, vérifie le hors taxes, la TVA, le timbre fiscal à la main. Quand une pièce manque ou qu'un total est faux, il rédige une relance, attend le client, puis recommence tout.
 >
-> Selon le retour de notre mentor expert-comptable, cela prend **[À COMPLÉTER] minutes par débit** sur des dossiers de **[À COMPLÉTER] factures par mois**.
+> Selon le retour du terrain *(à confirmer avec le cabinet pilote — `[À COMPLÉTER]` dès réponse mentor)*, chaque débit prend plusieurs minutes sur des dossiers de dizaines de factures par mois.
 >
 > *(Passer à la Slide 3)*
 >
@@ -32,7 +32,7 @@ Rôles sur scène :
 #### 0:45 – 1:35 · Dépôt initial côté client (`sami`)
 > « Je me connecte d'abord comme client, Sami, gérant d'un atelier fictif.
 >
-> Je crée une demande pour novembre et je dépose quatre pièces ? Non : mon relevé bancaire avec trois paiements fournisseurs plus les frais bancaires, et seulement deux factures : Atlas et Cap.
+> Je crée une demande pour novembre et je dépose quatre pièces ? Non : mon relevé bancaire avec trois paiements fournisseurs plus les frais bancaires, mon journal des achats Excel (`journal_achats_novembre.xlsx`), et seulement deux factures : Atlas et Cap.
 >
 > J'envoie au cabinet. Côté client, je vois simplement le statut *Reçu* puis *En attente de validation*. Aucun brouillon interne du cabinet n'est visible ici. »
 
@@ -50,13 +50,15 @@ Rôles sur scène :
 #### 2:45 – 3:35 · Relance approuvée et boîte client
 > « En dessous, Mizan a rédigé une seule relance précise : elle demande la facture *Sahel* de 239,000 TND et une facture rectificative pour *A-103*.
 >
+> *(Ouvrir brièvement « Ce que l'agent a fait »)* Côté garde-fous IA, tout est vérifié côté serveur : **le serveur a refusé que l'IA propose la relance trop tôt** tant que toutes les lignes n'étaient pas rapprochées, et **le serveur a rejeté un texte de l'IA qui contenait `[Nom]` et a utilisé le gabarit**.
+>
 > Tant que je ne clique pas, rien ne part. Je peux modifier le texte si je veux. Je clique sur **Approuver et envoyer**.
 >
 > *(Bascule sur l'onglet client `sami`)*
 >
 > Dans l'espace de Sami, le message approuvé vient d'apparaître dans *Messages du cabinet*, et le dossier passe à *En attente de pièces*. »
 
-#### 3:35 – 5:15 · Réponse client : photo, doublon, rectificative, 3/3, 2 026,000 et export
+#### 3:35 – 5:15 · Réponse client : photo, doublon, rectificative, journal Excel v2, 3/3 et export
 > « Sami répond directement depuis son téléphone : il prend en photo la facture papier *Sahel* (`Photo_facture_Sahel.jpg`) et l'envoie.
 >
 > *(Upload photo, puis upload du PDF `A-102`)*
@@ -67,7 +69,7 @@ Rôles sur scène :
 >
 > *(Retour sur l'écran `expert`)*
 >
-> Le dossier passe à **3 paiements justifiés sur 3**. Les totaux retenus sont calculés au millime près : **HT 1 700,000**, **TVA 323,000**, **TTC 2 023,000**, **timbres 3,000**, soit **2 026,000 TND payés**.
+> Le rapprochement bancaire passe à **3 paiements justifiés sur 3**. Mais l'écart du journal Excel (**696,000** vs **596,000**) reste ouvert séparément : l'agent demande le journal corrigé. Dès que Sami dépose `journal_achats_novembre_v2.xlsx`, le dossier est complet et Mizan propose la synthèse finale : **HT 1 700,000**, **TVA 323,000**, **TTC 2 023,000**, **timbres 3,000**, soit **2 026,000 TND payés**.
 >
 > Il ne reste plus qu'à préparer l'export comptable, l'approuver, et télécharger le CSV prêt pour le logiciel du cabinet. »
 
@@ -144,7 +146,7 @@ Rôles sur scène :
   Parce qu'un LLM peut halluciner une addition ou se laisser piéger par une facture erronée comme `A-103`. Chez nous, le LLM extrait les champs avec preuve (`page` + `citation`) et rédige en français/arabe/darija, mais toute l'arithmétique en millimes entiers et la décision (`justifié / manquant / écart`) sont exécutées par du code Python déterministe et testé (`checks.py`).
 
 - **Juré Marketing / Business — « Pourquoi 60 TND/mois pour 30 dossiers, et comment convaincre un cabinet tunisien ? »**
-  C'est 2 TND par dossier et par mois — inférieur au coût d'une dizaine de minutes de collaborateur. Comme l'inférence tourne sur un modèle local Ollama gratuit sur le réseau du cabinet, le coût marginal par dossier reste quasi nul, ce qui laisse une marge saine. L'argument d'adoption n'est pas « l'IA », mais un pilote gratuit d'un mois sur 1 collaborateur sans changer son logiciel comptable (export CSV).
+  C'est 2 TND par dossier et par mois — inférieur au coût d'une dizaine de minutes de collaborateur. Il n'y a pas de coût d'API ; il faut un poste avec GPU au cabinet (ou un serveur partagé) et le support, qu'on déduit du prix pour calculer la marge. L'argument d'adoption n'est pas « l'IA », mais un pilote gratuit d'un mois sur 1 collaborateur sans changer son logiciel comptable (export CSV).
 
 - **Juré Expert-comptable — « Le contrôle du matricule fiscal garantit-il que le fournisseur existe, et comment gérez-vous la retenue à la source ? »**
   Non, nous sommes honnêtes : `MF_FORMAT` ne vérifie que la structure (`7 chiffres + 3 lettres + 3 chiffres`), pas l'existence légale auprès du RNE ou de la DGI. De même, les frais bancaires sont classés hors périmètre, et si une retenue à la source crée un écart entre net facture et virement, Mizan le signale en *Écart / À vérifier* pour que le comptable tranche.

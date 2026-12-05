@@ -8,11 +8,11 @@ Protocole honnête (`n = 1`, données 100 % fictives) sur le lot [releve_bancair
 
 | Mode | Périmètre mesuré | Temps mesuré | Anomalies trouvées | Notes |
 |---|---|---:|---|---|
-| **À la main** (sans Mizan) | Ouvrir le relevé CSV, retrouver chaque facture PDF, vérifier `Qté × PU = HT`, `HT × taux TVA`, `HT + TVA + timbre = Net`, comparer au débit bancaire, noter les écarts | **[À CHRONOMÉTRER] min** | 1 manquante (`239,000`) + 1 écart (`+100,000` sur `A-103`) | Chronomètre manuel à lancer par E sur le lot `demo/batch/` avant l'envoi de 23:00. |
-| **Avec Mizan** (Ollama local) | Déposer les mêmes 25 lignes + 24 PDFs, attendre l'analyse et contrôler l'écran cabinet | **[À MESURER APRÈS FUSION DE C] min** | 1 manquante (`239,000`) + 1 écart (`+100,000` sur `A-103`) | À chronométrer dès que l'agent de C est fusionné. |
+| **À la main** (sans Mizan) | Ouvrir le relevé CSV, retrouver chaque facture PDF, vérifier `Qté × PU = HT`, `HT × taux TVA`, `HT + TVA + timbre = Net`, comparer au débit bancaire, noter les écarts | **[À COMPLÉTER] min** | 1 manquante (`239,000`) + 1 écart (`+100,000` sur `A-103`) | Chronomètre manuel à lancer par E sur le lot `demo/batch/` avant l'envoi de 23:00. |
+| **Avec Mizan** (Ollama local) | Déposer les mêmes 25 lignes + 24 PDFs, attendre l'analyse et contrôler l'écran cabinet | **[À COMPLÉTER] min** | 1 manquante (`239,000`) + 1 écart (`+100,000` sur `A-103`) | À chronométrer sur le laptop de Saif quand Bilel aura accéléré l'agent. |
 
 ### Phrase prête pour le pitch (Slide 6 & `script.md`)
-> « Nous avons chronométré le même lot fictif de **25 paiements fournisseurs** (`demo/batch/`). À la main, il a fallu **[X] minutes**. Avec Mizan, **[Y] minutes**, avec un échantillon `n = 1`. »
+> « Nous avons chronométré le même lot fictif de **25 paiements fournisseurs** (`demo/batch/`). À la main, il a fallu **[À COMPLÉTER] minutes**. Avec Mizan, **[À COMPLÉTER] minutes**, avec un échantillon `n = 1`. »
 
 ---
 
