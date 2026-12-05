@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Sécurité{% endblock %}
+{% block content %}
+<div class="grid-2">
+  <div class="stack">
+    <section class="card">
+      <h2>🔒 Preuves de sécurité en direct</h2>
+      {% if chain.ok %}
+        <p class="flash ok">✓ Journal d'audit intègre : {{ chain.count }} événements vérifiés · empreinte finale
+          <span class="mono">{{ chain.last_hash[:16] }}</span></p>
+      {% else %}
+        <p class="flash error">≠ Journal rompu à l'événement {{ chain.broken_at_seq }} : {{ chain.reason }}</p>
+      {% endif %}
+      <form method="post" action="/cabinet/security/simulate-tamper">
+        <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <button class="btn btn-ghost" type="submit">Simuler une modification frauduleuse (sur une copie)</button>
+      </form>
+      {% if sim %}
+        {% if sim.altered_seq %}
+        <div class="card" style="margin-top:.75rem">
+          <p>Copie du journal : l'événement <strong>#{{ sim.altered_seq }}</strong> (<span class="mono">{{ sim.altered_action }}</span>) a été modifié.</p>
+          <p><span class="badge b-bad">détecté</span> Vérification de la copie : chaîne rompue à l'événement
+            <strong>#{{ sim.copy_check.broken_at_seq }}</strong> ({{ sim.copy_check.reason }}).</p>
+          <p><span class="badge b-ok">intact</span> Journal réel : {{ 'intègre' if sim.real_check.ok else 'ROMPU' }} (jamais modifié par cette démonstration).</p>
+        </div>
+        {% else %}<p class="muted">{{ sim.detail }}</p>{% endif %}
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <h2>Contrôles et preuves</h2>
+      <table>
+        <thead><tr><th>Risque</th><th>Contrôle</th><th>Preuve</th></tr></thead>
+        <tbody>
+        {% for r in controls %}<tr><td><strong>{{ r[0] }}</strong></td><td class="small">{{ r[1] }}</td><td class="mono small">{{ r[2] }}</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </section>
+  </div>
+
+  <div class="stack">
+    <section class="card">
+      <h2>Qui parle à qui ?</h2>
+      <div class="calc">
+        <span>Application</span><span class="mono">{{ app_bind }}</span>
+        <span>Base + pièces</span><span>fichiers locaux privés (jamais servis directement)</span>
+        <span>Modèle IA</span><span class="mono">{{ llm.provider }} · {{ llm.endpoint }} · {{ llm.model }}</span>
+        <span>Appels IA</span><span class="num">{{ llm.calls }} depuis le démarrage (<a href="/cabinet/sent-data">voir le contenu envoyé</a>)</span>
+        <span>Flux Internet</span><span><strong>{{ llm.internet }}</strong></span>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Qui peut faire quoi ?</h2>
+      <table>
+        <thead><tr><th>Action</th><th>Client</th><th>Agent IA</th><th>Comptable</th></tr></thead>
+        <tbody>
+          <tr><td>Voir ses dossiers</td><td>✓ les siens</td><td>dossier analysé</td><td>✓ tous</td></tr>
+          <tr><td>Voir le dossier d'un autre client</td><td>✕ (404)</td><td>✕</td><td>✓</td></tr>
+          <tr><td>Proposer une relance</td><td>✕</td><td>✓ (brouillon)</td><td>✓</td></tr>
+          <tr><td>Envoyer un message au client</td><td>✕</td><td>✕ aucun outil</td><td>✓ après lecture</td></tr>
+          <tr><td>Exporter les données</td><td>✕</td><td>✕</td><td>✓ approbation séparée</td></tr>
+          <tr><td>Modifier le journal d'audit</td><td>✕</td><td>✕</td><td>✕ (aucune route)</td></tr>
+        </tbody>
+      </table>
+    </section>
+    <section class="card">
+      <h2>Comptes et données</h2>
+      <p class="small">{{ stats.clients }} clients fictifs · {{ stats.users }} comptes · {{ stats.cases }} dossiers ·
+        {{ stats.documents }} pièces. Mots de passe hachés (PBKDF2-SHA256, 240 000 itérations), jamais stockés en clair.
+        Données 100 % fictives.</p>
+    </section>
+  </div>
+</div>
+{% endblock %}

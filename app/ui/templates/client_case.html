@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Dossier {{ view.case.id }}{% endblock %}
+{% block autorefresh %}{{ '1' if view.case.client_status == 'received' else '0' }}{% endblock %}
+{% block content %}
+{% set st = view.case.client_status %}
+<div class="grid-2">
+  <div class="stack">
+    <section class="card">
+      <div class="headline">
+        <h2 style="margin:0">Dossier n° {{ view.case.id }} · {{ view.case.period or '—' }}</h2>
+        <span class="badge b-{{ st }}">{{ t('st_' ~ st, lang) }}</span>
+      </div>
+      <p class="muted small">{{ t('your_request', lang) }} : « {{ view.request_text }} »</p>
+      <ol class="small muted">
+        <li>{{ t('st_received', lang) }}</li><li>{{ t('st_waiting_validation', lang) }}</li>
+        <li>{{ t('st_waiting_documents', lang) }}</li><li>{{ t('st_done', lang) }}</li>
+      </ol>
+    </section>
+    <section class="card">
+      <h2>{{ t('inbox', lang) }}</h2>
+      {% for m in view.messages %}
+        <article class="mail" style="margin-bottom:.75rem"><strong>{{ m.subject }}</strong>
+          <span class="small muted">· {{ m.created_at.strftime('%d/%m/%Y %H:%M') }}</span><div>{{ m.body }}</div></article>
+      {% else %}<p class="muted">{{ t('no_messages', lang) }}</p>{% endfor %}
+    </section>
+  </div>
+  <div class="stack">
+    <section class="card">
+      <h2>{{ t('add_files', lang) }}</h2>
+      {% if st != 'done' %}
+      <form method="post" action="/client/cases/{{ view.case.id }}/documents" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <input type="file" name="files" multiple required accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx" capture="environment">
+        <div class="actions"><button class="btn btn-primary" type="submit">{{ t('send', lang) }}</button></div>
+      </form>
+      {% endif %}
+    </section>
+    <section class="card">
+      <h2>{{ t('documents', lang) }}</h2>
+      <ul>
+      {% for d in view.documents %}
+        <li>{{ d.original_name }} <span class="small muted">({{ d.created_at.strftime('%d/%m %H:%M') }})</span>
+          {% if d.status != 'active' %}<span class="badge b-warn">{{ d.status }}</span>
+          <div class="small muted">{{ d.status_reason or '' }}</div>{% endif %}</li>
+      {% else %}<li class="muted">—</li>{% endfor %}
+      </ul>
+    </section>
+  </div>
+</div>
+{% endblock %}

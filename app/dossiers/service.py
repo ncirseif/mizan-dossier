@@ -1,0 +1,413 @@
+"""Case workflow: cases, documents, revisions, proposals, decisions, inbox. Owner: B.
+
+Baseline written by A so the whole flow runs from the first zip. B hardens it (see team/TASK-B-Backend.md).
+Public functions (used by app/ui and app/agent) are listed in docs/CONTRACT.md — keep their signatures.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+from datetime import date
+
+from fastapi import HTTPException
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.audit import log_event
+from app.core.contracts import (
+    AnalysisOutcome,
+    BankLineOut,
+    CaseSummary,
+    CaseView,
+    CheckOut,
+    DecisionIn,
+    DecisionOut,
+    DocumentOut,
+    FieldOut,
+    LinkOut,
+    MessageOut,
+    ProposalOut,
+    StepOut,
+)
+from app.core.db import session_scope
+from app.core.models import (
+    AgentStep,
+    BankLine,
+    Case,
+    CaseStatus,
+    CheckResult,
+    Client,
+    Decision,
+    DocFamily,
+    Document,
+    DocStatus,
+    ExtractedField,
+    Link,
+    Message,
+    Proposal,
+    ProposalKind,
+    ProposalStatus,
+    Role,
+    User,
+    utcnow,
+)
+from app.core.money import format_tnd
+from app.core.security import actor_of
+from app.core.storage import UploadRejected, save_upload
+from app.dossiers import checks
+
+log = logging.getLogger("mizan.dossiers")
+
+
+class Conflict(HTTPException):
+    def __init__(self, detail: str):
+        super().__init__(status_code=409, detail=detail)
+
+
+class StaleRevision(Exception):
+    """The case changed while the agent was working: its result must not be published."""
+
+
+# ---- Cases --------------------------------------------------------------------------------
+def create_case(db: Session, user: User, request_text: str, period: str | None = None,
+                lang: str = "fr", client_id: int | None = None, due_date: date | None = None) -> Case:
+    if user.role == Role.CLIENT:
+        client_id = user.client_id  # a client can only create a case for their own company
+    if client_id is None or db.get(Client, client_id) is None:
+        raise HTTPException(status_code=400, detail="Client inconnu")
+    case = Case(client_id=client_id, created_by=user.id, request_text=(request_text or "").strip()[:4000],
+                period=period or None, lang=lang if lang in {"fr", "ar", "en"} else "fr",
+                status=CaseStatus.RECEIVED, revision=1, due_date=due_date)
+    db.add(case)
+    db.flush()
+    log_event(db, actor=actor_of(user), action="case.created", case_id=case.id,
+              inputs={"period": period, "lang": case.lang})
+    db.commit()
+    return case
+
+
+def guess_family(mime: str, filename: str) -> str:
+    if mime == "text/csv":
+        return DocFamily.BANK
+    if mime.endswith("spreadsheetml.sheet"):
+        return DocFamily.JOURNAL
+    if mime == "application/pdf" or mime.startswith("image/"):
+        return DocFamily.INVOICE  # provisional; the agent may reclassify
+    return DocFamily.UNKNOWN
+
+
+def bump_revision(db: Session, case: Case, actor: str, why: str) -> None:
+    """Any change of content -> new revision; every pending proposal becomes stale (cannot be approved)."""
+    case.revision += 1
+    case.updated_at = utcnow()
+    n = db.execute(
+        update(Proposal)
+        .where(Proposal.case_id == case.id, Proposal.status == ProposalStatus.PENDING)
+        .values(status=ProposalStatus.STALE)
+    ).rowcount
+    log_event(db, actor=actor, action="case.revision", case_id=case.id,
+              inputs={"revision": case.revision, "why": why, "proposals_staled": n})
+
+
+def add_document(db: Session, user: User, case: Case, filename: str, data: bytes) -> Document:
+    """Validate + store a file, attach it to the case, bump the revision. Raises UploadRejected."""
+    if case.status == CaseStatus.DONE:
+        raise HTTPException(status_code=409, detail="Dossier clôturé")
+    stored = save_upload(data, filename)  # may raise UploadRejected
+    safe_name = filename.replace("\\", "/").split("/")[-1][:200] or "fichier"
+    doc = Document(case_id=case.id, family=guess_family(stored.mime, safe_name), original_name=safe_name,
+                   stored_name=stored.stored_name, mime=stored.mime, sha256=stored.sha256,
+                   size_bytes=stored.size_bytes, pages=stored.pages, revision_added=case.revision + 1,
+                   uploaded_by=user.id)
+    # Exact duplicate (same bytes) inside this case: keep it, but never count it twice
+    original = db.execute(
+        select(Document).where(Document.case_id == case.id, Document.sha256 == stored.sha256,
+                               Document.status != DocStatus.DUPLICATE).limit(1)
+    ).scalar_one_or_none()
+    if original is not None:
+        doc.status = DocStatus.DUPLICATE
+        doc.duplicate_of_id = original.id
+        doc.status_reason = f"Copie exacte de « {original.original_name} » (empreinte identique)"
+    db.add(doc)
+    db.flush()
+    bump_revision(db, case, actor_of(user), f"document {doc.id} ajouté")
+    case.status = CaseStatus.RECEIVED
+    case.status_reason = None
+    log_event(db, actor=actor_of(user), action="document.uploaded", case_id=case.id,
+              inputs={"document_id": doc.id, "mime": doc.mime, "size": doc.size_bytes,
+                      "sha256": doc.sha256[:16], "duplicate_of": doc.duplicate_of_id})
+    db.commit()
+    return doc
+
+
+# ---- Analysis (runs the agent) ------------------------------------------------------------
+def mark_analyzing(db: Session, user: User | None, case: Case) -> int:
+    if case.status == CaseStatus.ANALYZING:
+        raise Conflict("Analyse déjà en cours")
+    case.status = CaseStatus.ANALYZING
+    case.status_reason = None
+    log_event(db, actor=actor_of(user), action="analysis.requested", case_id=case.id,
+              inputs={"revision": case.revision})
+    db.commit()
+    return case.revision
+
+
+def run_analysis_job(case_id: int, revision: int) -> None:
+    """Background job: call the agent, then set the case status. Never raises."""
+    from app.agent.service import run_analysis  # local import: agent depends on dossiers, not the reverse
+
+    try:
+        with session_scope() as db:
+            outcome: AnalysisOutcome = run_analysis(db, case_id, revision)
+    except Exception as e:  # noqa: BLE001
+        log.exception("agent crashed")
+        outcome = AnalysisOutcome(case_id=case_id, revision=revision, ok=False,
+                                  error=f"Erreur interne de l'agent ({type(e).__name__})")
+    with session_scope() as db:
+        case = db.get(Case, case_id)
+        if case is None or case.revision != revision:
+            # case changed meanwhile: a newer analysis will run; do not overwrite its status
+            log_event(db, actor="agent", action="analysis.discarded", case_id=case_id,
+                      inputs={"revision": revision})
+            return
+        if outcome.intent:
+            case.intent = outcome.intent
+        if outcome.period and not case.period:
+            case.period = outcome.period
+        pending = db.execute(select(Proposal.id).where(
+            Proposal.case_id == case_id, Proposal.status == ProposalStatus.PENDING)).first()
+        if not outcome.ok:
+            case.status = CaseStatus.MANUAL_REVIEW
+            case.status_reason = outcome.error or "Revue manuelle requise"
+        elif pending:
+            case.status = CaseStatus.WAITING_VALIDATION
+            case.status_reason = None
+        else:
+            case.status = CaseStatus.MANUAL_REVIEW
+            case.status_reason = "Analyse terminée sans proposition : revue manuelle"
+        log_event(db, actor="agent", action="analysis.finished", case_id=case_id,
+                  inputs={"revision": revision, "ok": outcome.ok, "steps": outcome.steps,
+                          "proposals": outcome.proposal_ids, "llm_used": outcome.llm_used},
+                  result=(outcome.error or "ok")[:200])
+
+
+# ---- Proposals ----------------------------------------------------------------------------
+def content_hash(kind: str, recipient_client_id: int, subject: str, body: str, revision: int) -> str:
+    raw = "\x1f".join([kind, str(recipient_client_id), subject, body, str(revision)])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def create_proposal(db: Session, case: Case, kind: str, subject: str, body: str,
+                    revision: int, created_by: str = "agent") -> Proposal:
+    """Called by the agent (or the accountant). The recipient is ALWAYS the case's own client:
+    the model can never choose who receives a message."""
+    db.refresh(case)
+    if case.revision != revision:
+        raise StaleRevision(f"case {case.id} is at revision {case.revision}, not {revision}")
+    if kind not in {ProposalKind.REMINDER, ProposalKind.CLARIFICATION, ProposalKind.SUMMARY, ProposalKind.EXPORT}:
+        raise ValueError(f"unknown proposal kind {kind}")
+    subject = (subject or "").strip()[:200] or "Votre dossier"
+    body = (body or "").strip()[:8000]
+    # a new proposal of the same kind replaces older pending ones
+    db.execute(update(Proposal).where(Proposal.case_id == case.id, Proposal.kind == kind,
+                                      Proposal.status == ProposalStatus.PENDING)
+               .values(status=ProposalStatus.STALE))
+    p = Proposal(case_id=case.id, kind=kind, revision=revision, recipient_client_id=case.client_id,
+                 subject=subject, body=body, created_by=created_by,
+                 content_hash=content_hash(kind, case.client_id, subject, body, revision))
+    db.add(p)
+    db.flush()
+    log_event(db, actor=created_by, action="proposal.created", case_id=case.id,
+              inputs={"proposal_id": p.id, "kind": kind, "revision": revision, "hash": p.content_hash[:16]})
+    return p
+
+
+# ---- Decisions (the ONLY place where something leaves the firm) ---------------------------
+def decide(db: Session, user: User, case: Case, proposal_id: int, data: DecisionIn) -> DecisionOut:
+    if user.role != Role.ACCOUNTANT:
+        raise HTTPException(status_code=403, detail="Seul un comptable habilité peut décider")
+    p = db.get(Proposal, proposal_id)
+    if p is None or p.case_id != case.id:
+        raise HTTPException(status_code=404, detail="Proposition introuvable")
+    if p.status != ProposalStatus.PENDING:
+        raise Conflict(f"Proposition déjà traitée ou périmée (statut : {p.status})")
+    if p.revision != case.revision:
+        p.status = ProposalStatus.STALE
+        db.commit()
+        raise Conflict("Le dossier a changé depuis cette proposition : rechargez la nouvelle proposition")
+    if data.seen_content_hash != p.content_hash:
+        raise Conflict("Le contenu affiché ne correspond plus à la proposition : rechargez la page")
+
+    if data.action == "reject":
+        if not (data.reason or "").strip():
+            raise HTTPException(status_code=400, detail="Un motif de refus est obligatoire")
+        n = db.execute(update(Proposal).where(Proposal.id == p.id, Proposal.status == ProposalStatus.PENDING)
+                       .values(status=ProposalStatus.REJECTED)).rowcount
+        if n != 1:
+            db.rollback()
+            raise Conflict("Proposition déjà traitée")
+        db.add(Decision(proposal_id=p.id, user_id=user.id, action="reject", reason=data.reason.strip()[:500],
+                        content_hash=p.content_hash))
+        case.status = CaseStatus.MANUAL_REVIEW
+        case.status_reason = f"Proposition refusée : {data.reason.strip()[:200]}"
+        log_event(db, actor=actor_of(user), action="proposal.rejected", case_id=case.id,
+                  inputs={"proposal_id": p.id}, result=data.reason.strip()[:200])
+        db.commit()
+        return DecisionOut(proposal_id=p.id, status=ProposalStatus.REJECTED, case_status=case.status)
+
+    if data.action != "approve":
+        raise HTTPException(status_code=400, detail="Action inconnue")
+
+    # Optional edit by the accountant: the approved text is exactly what they submitted
+    subject, body = p.subject, p.body
+    edited = False
+    if data.subject is not None and data.subject.strip() != p.subject:
+        subject, edited = data.subject.strip()[:200], True
+    if data.body is not None and data.body.strip() != p.body:
+        body, edited = data.body.strip()[:8000], True
+    new_hash = content_hash(p.kind, p.recipient_client_id, subject, body, p.revision)
+
+    # Compare-and-set: only one concurrent request can move pending -> approved
+    n = db.execute(update(Proposal).where(Proposal.id == p.id, Proposal.status == ProposalStatus.PENDING)
+                   .values(status=ProposalStatus.APPROVED, subject=subject, body=body,
+                           content_hash=new_hash)).rowcount
+    if n != 1:
+        db.rollback()
+        raise Conflict("Proposition déjà traitée")
+    db.add(Decision(proposal_id=p.id, user_id=user.id, action="approve", reason=data.reason,
+                    content_hash=new_hash))
+    out = DecisionOut(proposal_id=p.id, status=ProposalStatus.APPROVED, case_status=case.status)
+    try:
+        if p.kind in {ProposalKind.REMINDER, ProposalKind.CLARIFICATION, ProposalKind.SUMMARY}:
+            msg = Message(case_id=case.id, client_id=p.recipient_client_id, proposal_id=p.id,
+                          subject=subject, body=body)
+            db.add(msg)
+            db.flush()  # unique(proposal_id) -> a second message is impossible
+            out.message_id = msg.id
+            case.status = CaseStatus.DONE if p.kind == ProposalKind.SUMMARY else CaseStatus.WAITING_DOCUMENTS
+        elif p.kind == ProposalKind.EXPORT:
+            from app.dossiers.export import build_export  # B
+            exp = build_export(db, case, p)
+            out.export_id = exp.id
+        case.status_reason = None
+        log_event(db, actor=actor_of(user), action="proposal.approved", case_id=case.id,
+                  inputs={"proposal_id": p.id, "kind": p.kind, "edited": edited, "hash": new_hash[:16],
+                          "recipient_client_id": p.recipient_client_id,
+                          "message_id": out.message_id, "export_id": out.export_id})
+        db.commit()
+    except IntegrityError as e:
+        db.rollback()
+        raise Conflict("Effet déjà exécuté pour cette proposition") from e
+    out.case_status = case.status
+    return out
+
+
+# ---- Read models --------------------------------------------------------------------------
+def _summary(db: Session, case: Case) -> CaseSummary:
+    return CaseSummary(
+        id=case.id, client_id=case.client_id, client_name=case.client.name if case.client else "?",
+        period=case.period, intent=case.intent, lang=case.lang, status=case.status,
+        client_status=CaseStatus.CLIENT_VIEW.get(case.status, "received"), status_reason=case.status_reason,
+        revision=case.revision, due_date=case.due_date, created_at=case.created_at, updated_at=case.updated_at,
+        counters=checks.counters(db, case),
+    )
+
+
+def list_cases(db: Session, user: User) -> list[CaseSummary]:
+    q = select(Case)
+    if user.role != Role.ACCOUNTANT:
+        q = q.where(Case.client_id == user.client_id)
+    cases = list(db.execute(q).scalars())
+    summaries = [_summary(db, c) for c in cases]
+    return checks.prioritize(summaries)
+
+
+def build_case_view(db: Session, user: User, case: Case) -> CaseView:
+    """Accountant: full view. Client: only their documents, approved messages and the 4-state status.
+    A client NEVER sees pending drafts, agent steps, checks or internal reasons."""
+    is_acc = user.role == Role.ACCOUNTANT
+    docs = list(db.execute(select(Document).where(Document.case_id == case.id).order_by(Document.id)).scalars())
+    msgs = list(db.execute(select(Message).where(Message.case_id == case.id).order_by(Message.id)).scalars())
+    view = CaseView(
+        case=_summary(db, case),
+        request_text=case.request_text,
+        documents=[DocumentOut.model_validate(d, from_attributes=True) for d in docs],
+        messages=[MessageOut.model_validate(m, from_attributes=True) for m in msgs],
+    )
+    if not is_acc:
+        view.case.status_reason = None
+        view.case.status = view.case.client_status
+        return view
+    rev = case.revision
+    view.bank_lines = [
+        BankLineOut(id=b.id, row_index=b.row_index, op_date=b.op_date, label=b.label,
+                    amount_millimes=b.amount_millimes, amount_display=format_tnd(b.amount_millimes),
+                    currency=b.currency, in_scope=b.in_scope, scope_reason=b.scope_reason)
+        for b in db.execute(select(BankLine).where(BankLine.case_id == case.id).order_by(BankLine.row_index)).scalars()
+    ]
+    view.fields = [
+        FieldOut(**{k: getattr(f, k) for k in ("id", "document_id", "name", "raw_value", "value_text",
+                                               "value_millimes", "page", "quote", "quality", "source")},
+                 value_display=format_tnd(f.value_millimes) if f.value_millimes is not None else f.value_text)
+        for f in checks.current_fields(db, case)
+    ]
+    view.links = [LinkOut.model_validate(x, from_attributes=True) for x in db.execute(
+        select(Link).where(Link.case_id == case.id, Link.revision == rev)).scalars()]
+    view.checks = [CheckOut.model_validate(x, from_attributes=True) for x in db.execute(
+        select(CheckResult).where(CheckResult.case_id == case.id, CheckResult.revision == rev)).scalars()]
+    view.steps = [StepOut.model_validate(s, from_attributes=True) for s in db.execute(
+        select(AgentStep).where(AgentStep.case_id == case.id).order_by(AgentStep.revision, AgentStep.step_no)).scalars()]
+    clients = {c.id: c.name for c in db.execute(select(Client)).scalars()}
+    view.proposals = [
+        ProposalOut(**{k: getattr(p, k) for k in ("id", "kind", "revision", "recipient_client_id", "subject", "body",
+                                                  "content_hash", "status", "created_by", "created_at")},
+                    recipient_name=clients.get(p.recipient_client_id, "?"))
+        for p in db.execute(select(Proposal).where(Proposal.case_id == case.id).order_by(Proposal.id.desc())).scalars()
+    ]
+    view.totals = checks.totals(db, case)
+    return view
+
+
+def client_messages(db: Session, user: User) -> list[Message]:
+    """Inbox of the logged-in client: only approved messages addressed to their company."""
+    if user.role != Role.CLIENT:
+        return []
+    return list(db.execute(select(Message).where(Message.client_id == user.client_id)
+                           .order_by(Message.id.desc())).scalars())
+
+
+def correct_field(db: Session, user: User, case: Case, field_id: int, new_value: str, reason: str) -> ExtractedField:
+    """Accountant corrects an extracted value. Creates a new revision (old proposals become stale)."""
+    if user.role != Role.ACCOUNTANT:
+        raise HTTPException(status_code=403, detail="Réservé au cabinet")
+    f = db.get(ExtractedField, field_id)
+    if f is None or f.case_id != case.id:
+        raise HTTPException(status_code=404, detail="Champ introuvable")
+    if not (reason or "").strip():
+        raise HTTPException(status_code=400, detail="Motif obligatoire")
+    from app.core.money import AmountFormatError, parse_tnd
+    money_fields = {"total_ht", "vat_amount", "total_ttc", "stamp_duty", "amount_payable"}
+    bump_revision(db, case, actor_of(user), f"champ {field_id} corrigé")
+    nf = ExtractedField(case_id=case.id, document_id=f.document_id, name=f.name, raw_value=f.raw_value,
+                        value_text=new_value.strip()[:255], page=f.page, quote=f.quote, quality="confirmed",
+                        source="manual", corrected_by=user.id, correction_reason=reason.strip()[:300],
+                        revision=case.revision)
+    if f.name in money_fields:
+        try:
+            nf.value_millimes = parse_tnd(new_value)
+        except AmountFormatError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+    db.add(nf)
+    case.status = CaseStatus.RECEIVED
+    log_event(db, actor=actor_of(user), action="field.corrected", case_id=case.id,
+              inputs={"field_id": field_id, "name": f.name}, result=reason.strip()[:200])
+    db.commit()
+    return nf
+
+
+__all__ = [
+    "Conflict", "StaleRevision", "UploadRejected", "create_case", "add_document", "mark_analyzing",
+    "run_analysis_job", "create_proposal", "decide", "list_cases", "build_case_view", "client_messages",
+    "correct_field", "bump_revision", "content_hash",
+]

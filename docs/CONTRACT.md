@@ -1,0 +1,67 @@
+# Contract between modules (frozen at v0 — changes go through Saif)
+
+## 1. Case lifecycle
+```
+received ──analyze──> analyzing ──ok + proposal──> waiting_validation ──approve reminder──> waiting_documents
+    ^                     │ error / LLM down                │ reject                         │ client uploads
+    │                     v                                 v                                │
+    └──── new document ── manual_review <───────────────────┘          (new revision) <──────┘
+waiting_validation ──approve summary──> done          export = separate proposal + separate approval
+```
+Client sees 4 states (cahier F8): received · waiting_validation · waiting_documents · done (`CaseStatus.CLIENT_VIEW`).
+**Revision**: every content change (`add_document`, `correct_field`) does `revision += 1` and turns every pending
+proposal **stale**. Links, checks and proposals carry the revision they were computed on.
+
+## 2. Python functions (who calls what)
+### app.dossiers.service (B) — called by UI (D) and agent (C)
+| Function | Notes |
+|---|---|
+| `create_case(db, user, request_text, period=None, lang="fr", client_id=None, due_date=None) -> Case` | client: own company only |
+| `add_document(db, user, case, filename, data: bytes) -> Document` | validates (raises `UploadRejected`), exact duplicates flagged, bumps revision |
+| `mark_analyzing(db, user, case) -> revision` then `run_analysis_job(case_id, revision)` in background | sets final status |
+| `create_proposal(db, case, kind, subject, body, revision, created_by="agent") -> Proposal` | raises `StaleRevision`; recipient = case client, always |
+| `decide(db, user, case, proposal_id, DecisionIn) -> DecisionOut` | accountant only; 409 if stale / already done / hash mismatch |
+| `list_cases(db, user) -> list[CaseSummary]` | prioritized (F10) |
+| `build_case_view(db, user, case) -> CaseView` | client gets reduced view (no drafts, no checks, no trace) |
+| `client_messages(db, user)` · `correct_field(db, user, case, field_id, value, reason)` | |
+
+### app.dossiers.checks (B) — called by the agent tools (C)
+`check_invoice(db, case, document_id) -> list[CheckResult]` · `check_link(db, case, bank_line_id, document_id|None, reason="") -> Link`
+· `case_alerts(db, case) -> list[dict]` · `counters(db, case)` · `totals(db, case)` · `prioritize(summaries)`
+· **to add by B:** `resolve_versions(db, case)` (rectificative/duplicate) · `classify_scope(db, case)` (bank fees etc.)
+
+### app.agent.service (C) — called by dossiers
+`run_analysis(db, case_id, revision) -> AnalysisOutcome` — writes BankLine, ExtractedField, AgentStep, Link,
+CheckResult; proposals only via `create_proposal`. Must not commit Message/Export. `llm_used=False` when degraded.
+
+### app.agent.llm (C)
+`chat(system=, messages=, tools=, case_id=) -> LLMResponse(text, tool_calls, stop_reason, latency_s)` in a NEUTRAL format (see llm.py docstring) — provider chosen in .env: `ollama` (default) · `openai_compat` · `anthropic`. Raises `LLMUnavailable`. `OUTGOING` = last payloads (UI page).
+
+## 3. Field names (ExtractedField.name)
+`supplier_name, matricule_fiscal, invoice_number, invoice_date (JJ/MM/AAAA), currency, total_ht, vat_rate ("19"),
+vat_amount, total_ttc (hors timbre), stamp_duty, amount_payable, rectifies_invoice`. Money fields fill `value_millimes`.
+Proof: `page` (1-based) + `quote` (exact text). Quality: `confirmed | to_check | unreadable`. Source: `llm | parser | manual`.
+
+Example (A-103 v1):
+```json
+{"name": "amount_payable", "raw_value": "696,000 TND", "value_millimes": 696000, "page": 1,
+ "quote": "TOTAL A REGLER 696,000 TND", "quality": "confirmed", "source": "llm"}
+```
+
+## 4. JSON API (all under /api, session cookie; POST needs header `X-CSRF-Token` from GET /api/me)
+| Route | Result |
+|---|---|
+| `GET /api/me` | user + `csrf_token` |
+| `GET /api/cases` · `POST /api/cases` (form: request_text, period, lang) | list (prioritized) · `{id, revision, status}` |
+| `POST /api/cases/{id}/documents` (multipart `files`) | `{saved:[...], rejected:[{name, reason}]}` |
+| `POST /api/cases/{id}/analyze` | `{status:"analyzing", revision}` · 409 if already running |
+| `GET /api/cases/{id}` | `CaseView` (accountant) / reduced (client) · 404 if not yours |
+| `GET /api/cases/{id}/documents/{doc}/preview` | original file, access-checked |
+| `POST /api/cases/{id}/proposals/{p}/decision` (JSON `DecisionIn`) | `DecisionOut` · 403 client · 409 stale/done |
+| `POST /api/cases/{id}/fields/{f}` (form value, reason) | new revision |
+| `GET /api/cases/{id}/messages` · `GET /api/inbox` | approved messages only |
+| `GET /api/cases/{id}/exports/{e}` | CSV, accountant only |
+| `GET /api/cases/{id}/audit` · `GET /api/audit/verify` | events · `{ok, count, broken_at_seq}` |
+
+Errors: `{"detail": "message lisible en français"}`. 404 is identical for "absent" and "not yours".
+Interactive docs: http://127.0.0.1:8000/api/docs

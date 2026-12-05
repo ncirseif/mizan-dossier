@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}{{ t('my_files', lang) }}{% endblock %}
+{% block content %}
+<div class="grid-2">
+  <div class="stack">
+    <section class="card">
+      <h2>{{ t('new_request', lang) }}</h2>
+      <form method="post" action="/client/cases" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <label for="rq">{{ t('your_request', lang) }}</label>
+        <textarea id="rq" name="request_text" placeholder="{{ t('request_ph', lang) }}" required></textarea>
+        <label for="pd">{{ t('period', lang) }}</label>
+        <input id="pd" type="month" name="period" value="">
+        <label for="fl">{{ t('files', lang) }}</label>
+        <input id="fl" type="file" name="files" multiple accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx" capture="environment">
+        <div class="actions"><button class="btn btn-primary" type="submit">{{ t('send', lang) }}</button></div>
+      </form>
+    </section>
+    <section class="card">
+      <h2>{{ t('my_files', lang) }}</h2>
+      <table>
+        <thead><tr><th>#</th><th>{{ t('period', lang) }}</th><th>{{ t('status', lang) }}</th><th></th></tr></thead>
+        <tbody>
+        {% for c in cases %}
+          <tr class="row-link" data-href="/client/cases/{{ c.id }}">
+            <td class="num">{{ c.id }}</td><td>{{ c.period or '—' }}</td>
+            <td><span class="badge b-{{ c.client_status }}">{{ t('st_' ~ c.client_status, lang) }}</span></td>
+            <td><a href="/client/cases/{{ c.id }}">{{ t('open', lang) }}</a></td>
+          </tr>
+        {% else %}<tr><td colspan="4" class="muted">—</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </section>
+  </div>
+  <section class="card">
+    <h2>{{ t('inbox', lang) }}</h2>
+    {% for m in inbox %}
+      <article class="mail" style="margin-bottom:.75rem">
+        <strong>{{ m.subject }}</strong> <span class="small muted">· {{ m.created_at.strftime('%d/%m/%Y %H:%M') }}</span>
+        <div>{{ m.body }}</div>
+        <a class="small" href="/client/cases/{{ m.case_id }}">→ {{ t('add_files', lang) }}</a>
+      </article>
+    {% else %}<p class="muted">{{ t('no_messages', lang) }}</p>{% endfor %}
+  </section>
+</div>
+{% endblock %}

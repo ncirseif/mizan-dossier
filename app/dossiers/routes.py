@@ -1,0 +1,133 @@
+"""JSON API (contract in docs/CONTRACT.md). Owner: B. The HTML pages (app/ui) call the same service functions."""
+from __future__ import annotations
+
+from datetime import date
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, Response
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.audit import log_event
+from app.core.config import settings
+from app.core.contracts import CaseSummary, CaseView, DecisionIn, DecisionOut
+from app.core.db import get_db
+from app.core.models import Document, Event, Export, Role, User
+from app.core.security import actor_of, csrf_protect, current_user, load_case_for, require_accountant
+from app.core.storage import UploadRejected, read_stored
+from app.dossiers import service
+
+router = APIRouter(prefix="/api")
+
+
+@router.get("/cases", response_model=list[CaseSummary])
+def list_cases(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return service.list_cases(db, user)
+
+
+@router.post("/cases", dependencies=[Depends(csrf_protect)])
+def create_case(request_text: str = Form(""), period: str | None = Form(None), lang: str = Form("fr"),
+                client_id: int | None = Form(None), due_date: date | None = Form(None),
+                user: User = Depends(current_user), db: Session = Depends(get_db)):
+    case = service.create_case(db, user, request_text, period, lang, client_id, due_date)
+    return {"id": case.id, "revision": case.revision, "status": case.status}
+
+
+@router.post("/cases/{case_id}/documents", dependencies=[Depends(csrf_protect)])
+async def upload_documents(case_id: int, files: list[UploadFile] = File(...),
+                           user: User = Depends(current_user), db: Session = Depends(get_db)):
+    case = load_case_for(user, case_id, db)
+    saved, rejected = [], []
+    for f in files:
+        data = await f.read(settings.max_upload_bytes + 1)
+        try:
+            doc = service.add_document(db, user, case, f.filename or "fichier", data)
+            saved.append({"id": doc.id, "name": doc.original_name, "status": doc.status,
+                          "status_reason": doc.status_reason})
+        except UploadRejected as e:
+            db.rollback()
+            log_event(db, actor=actor_of(user), action="document.rejected", case_id=case.id,
+                      inputs={"name": (f.filename or "")[:100]}, result=str(e))
+            db.commit()
+            rejected.append({"name": f.filename, "reason": str(e)})
+    return {"case_id": case.id, "revision": case.revision, "saved": saved, "rejected": rejected}
+
+
+@router.post("/cases/{case_id}/analyze", dependencies=[Depends(csrf_protect)])
+def analyze(case_id: int, background: BackgroundTasks, user: User = Depends(current_user),
+            db: Session = Depends(get_db)):
+    case = load_case_for(user, case_id, db)
+    rev = service.mark_analyzing(db, user, case)
+    background.add_task(service.run_analysis_job, case.id, rev)
+    return {"case_id": case.id, "revision": rev, "status": "analyzing"}
+
+
+@router.get("/cases/{case_id}", response_model=CaseView)
+def get_case(case_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    case = load_case_for(user, case_id, db)
+    return service.build_case_view(db, user, case)
+
+
+@router.get("/cases/{case_id}/documents/{doc_id}/preview")
+def preview(case_id: int, doc_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    case = load_case_for(user, case_id, db)
+    doc = db.get(Document, doc_id)
+    if doc is None or doc.case_id != case.id:
+        raise HTTPException(status_code=404, detail="Dossier introuvable")
+    data = read_stored(doc.stored_name)
+    log_event(db, actor=actor_of(user), action="document.viewed", case_id=case.id, inputs={"document_id": doc.id})
+    db.commit()
+    return Response(content=data, media_type=doc.mime, headers={
+        "Content-Disposition": f'inline; filename="document-{doc.id}"',
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/cases/{case_id}/proposals/{proposal_id}/decision", response_model=DecisionOut,
+             dependencies=[Depends(csrf_protect)])
+def decision(case_id: int, proposal_id: int, data: DecisionIn, user: User = Depends(require_accountant),
+             db: Session = Depends(get_db)):
+    case = load_case_for(user, case_id, db)
+    return service.decide(db, user, case, proposal_id, data)
+
+
+@router.post("/cases/{case_id}/fields/{field_id}", dependencies=[Depends(csrf_protect)])
+def correct_field(case_id: int, field_id: int, value: str = Form(...), reason: str = Form(...),
+                  user: User = Depends(require_accountant), db: Session = Depends(get_db)):
+    case = load_case_for(user, case_id, db)
+    f = service.correct_field(db, user, case, field_id, value, reason)
+    return {"field_id": f.id, "revision": case.revision}
+
+
+@router.get("/cases/{case_id}/messages")
+def messages(case_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    case = load_case_for(user, case_id, db)
+    view = service.build_case_view(db, user, case)
+    return [m.model_dump() for m in view.messages]
+
+
+@router.get("/cases/{case_id}/exports/{export_id}")
+def download_export(case_id: int, export_id: int, user: User = Depends(require_accountant),
+                    db: Session = Depends(get_db)):
+    case = load_case_for(user, case_id, db)
+    exp = db.get(Export, export_id)
+    if exp is None or exp.case_id != case.id:
+        raise HTTPException(status_code=404, detail="Export introuvable")
+    log_event(db, actor=actor_of(user), action="export.downloaded", case_id=case.id, inputs={"export_id": exp.id})
+    db.commit()
+    return FileResponse(settings.export_dir / exp.stored_name, media_type="text/csv", filename=exp.filename)
+
+
+@router.get("/cases/{case_id}/audit")
+def audit(case_id: int, user: User = Depends(require_accountant), db: Session = Depends(get_db)):
+    case = load_case_for(user, case_id, db)
+    evs = db.execute(select(Event).where(Event.case_id == case.id).order_by(Event.seq)).scalars()
+    return [{"seq": e.seq, "ts": e.ts, "actor": e.actor, "action": e.action, "inputs": e.inputs_json,
+             "result": e.result, "hash": e.hash[:16]} for e in evs]
+
+
+@router.get("/inbox")
+def inbox(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != Role.CLIENT:
+        return []
+    return [{"id": m.id, "case_id": m.case_id, "subject": m.subject, "body": m.body,
+             "created_at": m.created_at} for m in service.client_messages(db, user)]

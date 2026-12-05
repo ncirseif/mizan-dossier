@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}Dossier {{ view.case.id }}{% endblock %}
+{% block autorefresh %}{{ '1' if view.case.status == 'analyzing' else '0' }}{% endblock %}
+{% block content %}
+{% set c = view.case %}{% set k = c.counters %}
+<section class="card" style="margin-bottom:1.25rem">
+  <div class="headline">
+    <span class="big num">{{ k.justified }}</span>
+    <span>{{ t('justified_of', lang) }} <strong class="num">{{ k.bank_lines_in_scope }}</strong></span>
+    <span class="badge b-{{ c.status }}">{{ t('st_' ~ c.status, lang) }}</span>
+    <span class="muted">· {{ c.client_name }} · {{ c.period or 'période ?' }} · révision {{ c.revision }}</span>
+  </div>
+  <div class="kpis">
+    <span class="kpi b-missing badge">{{ k.missing }} {{ t('lk_missing', lang) }}</span>
+    <span class="kpi b-conflict badge">{{ k.conflict }} {{ t('lk_conflict', lang) }}</span>
+    <span class="kpi b-review badge">{{ k.review }} {{ t('lk_review', lang) }}</span>
+    <span class="kpi b-info badge">{{ k.documents_received }} pièce(s) reçue(s)</span>
+  </div>
+  {% if c.status_reason %}<p class="flash error" style="margin-top:.75rem">{{ c.status_reason }}</p>{% endif %}
+  <p class="small muted">Demande : « {{ view.request_text }} »{% if c.intent %} → intention : <strong>{{ c.intent }}</strong>{% endif %}</p>
+  <div class="actions">
+    <form method="post" action="/cabinet/cases/{{ c.id }}/analyze"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="btn btn-ghost" type="submit">↻ {{ t('analyze', lang) }}</button></form>
+    <form method="post" action="/cabinet/cases/{{ c.id }}/export"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="btn btn-ghost" type="submit" {{ 'disabled' if k.justified == 0 }}>⇩ {{ t('export', lang) }}</button></form>
+    <a class="btn btn-ghost" href="/cabinet/cases/{{ c.id }}/audit">🔒 {{ t('audit', lang) }}</a>
+  </div>
+</section>
+
+<div class="grid-2">
+  <div class="stack">
+    <!-- Bank / Document / Result -->
+    <section class="card">
+      <h2>{{ t('bank', lang) }} → {{ t('document', lang) }}</h2>
+      <table>
+        <thead><tr><th>Date</th><th>Libellé</th><th class="amount">Débit</th><th>{{ t('document', lang) }}</th><th>{{ t('result', lang) }}</th></tr></thead>
+        <tbody>
+        {% for b in view.bank_lines %}{% set lk = link_by_line.get(b.id) %}
+          <tr class="row-link {{ 'selected' if lk and lk.document_id == selected_doc }}"
+              {% if lk and lk.document_id %}data-href="?doc={{ lk.document_id }}"{% endif %}>
+            <td class="num">{{ b.op_date.strftime('%d/%m') if b.op_date else '—' }}</td>
+            <td class="mono">{{ b.label }}{% if not b.in_scope %}<div class="small muted">hors périmètre : {{ b.scope_reason }}</div>{% endif %}</td>
+            <td class="amount">{{ b.amount_display }}</td>
+            <td>{% if lk and lk.document_id and docs.get(lk.document_id) %}{{ docs[lk.document_id].original_name }}{% else %}—{% endif %}</td>
+            <td>{% if lk %}<span class="badge b-{{ lk.status }}">{{ t('lk_' ~ lk.status, lang) }}</span>
+                <div class="small muted">{{ lk.reason }}</div>{% else %}<span class="muted small">non analysé</span>{% endif %}</td>
+          </tr>
+        {% else %}<tr><td colspan="5" class="muted">Aucune ligne bancaire lue pour l'instant.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </section>
+
+    <!-- Proposals: the human validation step -->
+    <section class="card">
+      <h2>{{ t('proposal', lang) }}</h2>
+      {% for p in view.proposals if p.status == 'pending' %}
+        <form method="post" action="/cabinet/cases/{{ c.id }}/proposals/{{ p.id }}" class="{{ 'stub' if '[STUB' in p.body }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <input type="hidden" name="seen_content_hash" value="{{ p.content_hash }}">
+          <p class="small muted">Type : <strong>{{ p.kind }}</strong> · {{ t('recipient', lang) }} : <strong>{{ p.recipient_name }}</strong>
+            · révision {{ p.revision }} · empreinte <span class="mono">{{ p.content_hash[:12] }}</span></p>
+          <label>Objet</label><input type="text" name="subject" value="{{ p.subject }}">
+          <label>Message (modifiable)</label><textarea name="body" rows="9">{{ p.body }}</textarea>
+          <div class="actions">
+            <button class="btn btn-ok" type="submit" name="action" value="approve">✓ {{ t('approve', lang) }}</button>
+          </div>
+          <label>{{ t('reject_reason', lang) }}</label><input type="text" name="reason" placeholder="Obligatoire pour refuser">
+          <div class="actions"><button class="btn btn-danger" type="submit" name="action" value="reject">✕ {{ t('reject', lang) }}</button></div>
+        </form>
+      {% else %}<p class="muted">Aucune proposition en attente.</p>{% endfor %}
+      {% set others = view.proposals|rejectattr('status','equalto','pending')|list %}
+      {% if others %}<h3>Historique</h3><ul class="small">
+        {% for p in others %}<li><span class="badge b-{{ p.status }}">{{ p.status }}</span> {{ p.kind }} · « {{ p.subject }} » · rév. {{ p.revision }}</li>{% endfor %}
+      </ul>{% endif %}
+    </section>
+
+    <section class="card">
+      <h2>{{ t('trace', lang) }}</h2>
+      <ol class="trace">
+        {% for s in view.steps %}
+          <li><span class="tool">{{ s.tool }}</span> <span class="small muted">rév. {{ s.revision }} · {{ s.created_at.strftime('%H:%M:%S') }}</span>
+            {% if s.rationale %}<div class="small"><em>{{ s.rationale }}</em></div>{% endif %}
+            <div class="small">{{ s.output_summary }}</div></li>
+        {% else %}<li class="muted">—</li>{% endfor %}
+      </ol>
+    </section>
+  </div>
+
+  <!-- Right: proof panel -->
+  <div class="stack sticky">
+    <section class="card">
+      <h2>Preuve</h2>
+      {% if selected_doc and docs.get(selected_doc) %}{% set d = docs[selected_doc] %}
+        <p class="small"><strong>{{ d.original_name }}</strong> · <span class="badge b-{{ 'ok' if d.status=='active' else 'warn' }}">{{ d.status }}</span></p>
+        {% for f in fields_by_doc.get(d.id, []) %}
+          <div style="margin:.4rem 0"><strong>{{ f.name }}</strong> : <span class="num">{{ f.value_display or '—' }}</span>
+            <span class="badge b-{{ 'ok' if f.quality=='confirmed' else ('bad' if f.quality=='unreadable' else 'warn') }}">{{ f.quality }}</span>
+            {% if f.quote %}<div class="proof">p.{{ f.page or '?' }} — « {{ f.quote }} »</div>{% endif %}</div>
+        {% endfor %}
+        <h3>{{ t('checks', lang) }}</h3>
+        {% for ch in view.checks if ch.document_id == d.id %}
+          <div class="small" style="margin:.25rem 0"><span class="badge b-{{ 'ok' if ch.ok else 'bad' }}">{{ ch.code }}</span> {{ ch.message }}</div>
+        {% endfor %}
+        {% if d.mime == 'application/pdf' %}
+          <iframe class="preview-frame" src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview" title="Aperçu"></iframe>
+        {% elif d.mime.startswith('image/') %}
+          <img class="preview-img" src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview" alt="Pièce {{ d.original_name }}">
+        {% endif %}
+      {% else %}<p class="muted">Cliquez sur une ligne pour voir la pièce, les valeurs lues et les contrôles.</p>{% endif %}
+    </section>
+    <section class="card">
+      <h2>{{ t('totals', lang) }}</h2>
+      <div class="calc">
+        <span>HT</span><span class="amount">{{ view.totals.display.total_ht }}</span>
+        <span>TVA</span><span class="amount">{{ view.totals.display.total_vat }}</span>
+        <span>TTC hors timbre</span><span class="amount">{{ view.totals.display.total_ttc }}</span>
+        <span>Timbres</span><span class="amount">{{ view.totals.display.total_stamp }}</span>
+        <span><strong>Payé</strong></span><span class="amount">{{ view.totals.display.total_payable }} TND</span>
+      </div>
+    </section>
+    <section class="card">
+      <h2>{{ t('documents', lang) }}</h2>
+      <ul class="small">
+        {% for d in view.documents %}<li><a href="?doc={{ d.id }}">{{ d.original_name }}</a> · {{ d.family }}
+          {% if d.status != 'active' %}<span class="badge b-warn">{{ d.status }}</span> <span class="muted">{{ d.status_reason or '' }}</span>{% endif %}</li>{% endfor %}
+      </ul>
+    </section>
+  </div>
+</div>
+{% endblock %}

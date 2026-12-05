@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{{ t('queue', lang) }}{% endblock %}
+{% block autorefresh %}{{ '1' if cases|selectattr('status','equalto','analyzing')|list else '0' }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>{{ t('queue', lang) }}</h2>
+  <table>
+    <thead><tr><th>{{ t('priority', lang) }}</th><th>{{ t('client', lang) }}</th><th>{{ t('period', lang) }}</th>
+      <th>{{ t('status', lang) }}</th><th class="amount">✓ / {{ t('bank', lang) }}</th><th>Motif</th><th></th></tr></thead>
+    <tbody>
+    {% for c in cases %}
+      <tr class="row-link" data-href="/cabinet/cases/{{ c.id }}">
+        <td class="num">{{ c.priority_rank }}</td>
+        <td><strong>{{ c.client_name }}</strong><div class="small muted">Dossier {{ c.id }}</div></td>
+        <td>{{ c.period or '—' }}</td>
+        <td><span class="badge b-{{ c.status }}">{{ t('st_' ~ c.status, lang) }}</span>
+          {% if c.status_reason %}<div class="small muted">{{ c.status_reason }}</div>{% endif %}</td>
+        <td class="amount">{{ c.counters.justified }} / {{ c.counters.bank_lines_in_scope }}</td>
+        <td class="small muted">{{ c.priority_reason }}</td>
+        <td><a class="btn btn-ghost" href="/cabinet/cases/{{ c.id }}">{{ t('open', lang) }}</a></td>
+      </tr>
+    {% else %}<tr><td colspan="7" class="muted">Aucun dossier.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}" dir="{{ dir }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Mizan{% endblock %} · Mizan</title>
+  <link rel="stylesheet" href="/static/mizan.css">
+  <script src="/static/mizan.js" defer></script>
+</head>
+<body data-autorefresh="{% block autorefresh %}0{% endblock %}">
+<header class="topbar">
+  <a class="brand" href="/">⚖ Mizan<small>ميزان</small></a>
+  <nav>
+    {% if user and user.role == 'accountant' %}
+      <a href="/cabinet">{{ t('queue', lang) }}</a>
+      <a href="/cabinet/sent-data">{{ t('sent_data', lang) }}</a>
+    {% elif user %}
+      <a href="/client">{{ t('my_files', lang) }}</a>
+    {% endif %}
+    <span class="lang">
+      <a href="?lang=fr" class="{{ 'on' if lang=='fr' }}">FR</a>
+      <a href="?lang=ar" class="{{ 'on' if lang=='ar' }}">ع</a>
+      <a href="?lang=en" class="{{ 'on' if lang=='en' }}">EN</a>
+    </span>
+    <a href="#" id="toggle-big" title="Mode projecteur">A+</a>
+    {% if user %}
+      <span class="who">{{ user.display_name }}</span>
+      <form class="inline" method="post" action="/logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <button class="btn btn-ghost" type="submit">{{ t('logout', lang) }}</button>
+      </form>
+    {% endif %}
+  </nav>
+</header>
+<main>
+  {% if flash %}<div class="flash {{ flash.kind }}" role="status">{{ flash.text }}</div>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>
