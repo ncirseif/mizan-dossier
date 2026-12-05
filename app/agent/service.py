@@ -55,7 +55,7 @@ def run_analysis(db: Session, case_id: int, revision: int) -> AnalysisOutcome:
         log_event(db, actor="agent", action="agent.llm_unavailable", case_id=case_id,
                   inputs={"revision": revision, "steps": run.step_no}, result=msg[:200])
         return AnalysisOutcome(case_id=case_id, revision=revision, ok=False, steps=run.step_no,
-                               intent=run.intent, period=run.period if not case.period else None,
+                               intent=run.intent, period=run.period,
                                error=f"{msg} — revue manuelle (pièces lues et rapprochements conservés)",
                                llm_used=False)
     llm_used = run.llm_used and not run.rule_completed
@@ -65,4 +65,4 @@ def run_analysis(db: Session, case_id: int, revision: int) -> AnalysisOutcome:
                       "seconds": round(time.monotonic() - t0, 1)})
     return AnalysisOutcome(case_id=case_id, revision=revision, ok=True, steps=run.step_no,
                            proposal_ids=run.proposal_ids, intent=run.intent,
-                           period=run.period if not case.period else None, llm_used=llm_used)
+                           period=run.period, llm_used=llm_used)

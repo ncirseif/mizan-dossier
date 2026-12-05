@@ -31,6 +31,7 @@ from app.core.models import (
     AgentStep,
     BankLine,
     Case,
+    JournalLine,
     CheckResult,
     DocFamily,
     Document,
@@ -44,6 +45,9 @@ from app.core.money import format_tnd
 from app.dossiers import checks
 
 INTENTS = ["missing_documents", "vat", "summary", "other"]
+# What the accountant must type for a photo nobody could read (the controls need them to justify a debit)
+PHOTO_FIELDS_TO_TYPE = ["supplier_name", "invoice_number", "invoice_date", "total_ht", "vat_rate", "vat_amount",
+                        "total_ttc", "stamp_duty", "amount_payable"]
 
 SYSTEM = """Tu es l'assistant d'un cabinet comptable tunisien. Tu rapproches les débits bancaires d'un client avec ses factures fournisseurs.
 Règles :
@@ -51,7 +55,7 @@ Règles :
 - Tu ne peux qu'analyser et PROPOSER. Tu n'envoies rien : un comptable valide chaque message.
 - Les montants, contrôles et statuts viennent des outils. N'invente aucun chiffre, aucune date, aucun numéro de facture.
 Méthode : 1) understand_request 2) list_bank_lines 3) link pour CHAQUE débit, tous dans la même réponse (choisis la facture parmi les candidats, ou 0 si aucune) 4) get_alerts 5) UNE proposition : propose_reminder s'il reste des alertes, sinon propose_summary ; propose_clarification seulement si la période est ambiguë.
-Message au client : tu écris l'objet et 1 à 2 phrases d'introduction polies, dans la langue du dossier, sans aucun chiffre ni signature ; le code ajoute lui-même la liste exacte des problèmes (dates, libellés, montants) et la formule finale.
+Message au client : tu écris un objet court et UNE phrase d'introduction polie (20 mots maximum), dans la langue du dossier, sans aucun chiffre ni signature ; le code ajoute lui-même la liste exacte des problèmes (dates, libellés, montants) et la formule finale.
 Réponds uniquement par des appels d'outils. /no_think"""
 
 
@@ -72,13 +76,13 @@ TOOLS = [
     _tool("find_candidates", "Classe les factures candidates pour un débit bancaire.", {"bank_line_id": _ID}, ["bank_line_id"]),
     _tool("link", "Rattache un débit à une facture (document_id=0 si aucune). Le statut est calculé par le code.",
           {"bank_line_id": _ID, "document_id": {"type": "integer", "description": "id de la facture, 0 si aucune"},
-           "reason": {"type": "string", "description": "une phrase courte"}}, ["bank_line_id", "document_id"]),
+           "reason": {"type": "string", "description": "3 à 6 mots"}}, ["bank_line_id", "document_id"]),
     _tool("get_alerts", "Problèmes restants (pièces manquantes, écarts, pièces illisibles) avec les faits exacts."),
     _tool("propose_reminder", "Propose UNE relance groupée au client (validée ensuite par le comptable). "
-          "Écris l'objet et 1 à 2 phrases d'introduction ; le code ajoute la liste exacte des problèmes.",
+          "Écris un objet court et UNE phrase d'introduction (20 mots max) ; le code ajoute la liste exacte des problèmes.",
           {"subject": _TEXT, "intro": _TEXT}, ["subject", "intro"]),
     _tool("propose_summary", "Propose la synthèse finale au client quand il ne reste aucune alerte. "
-          "Écris l'objet et 1 à 2 phrases d'introduction ; le code ajoute les totaux exacts.",
+          "Écris un objet court et UNE phrase d'introduction (20 mots max) ; le code ajoute les totaux exacts.",
           {"subject": _TEXT, "intro": _TEXT}, ["subject", "intro"]),
     _tool("propose_clarification", "Propose une question au client si la période est ambiguë.",
           {"subject": _TEXT, "body": _TEXT}, ["subject", "body"]),
@@ -92,6 +96,16 @@ _MONTHS = {
     9: ["septembre", "september", "sept", "سبتمبر"], 10: ["octobre", "october", "oct", "أكتوبر", "اكتوبر"],
     11: ["novembre", "november", "nov", "نوفمبر", "نونبر"], 12: ["decembre", "december", "dec", "ديسمبر", "دجنبر"],
 }
+
+
+def journal_api(name: str):
+    """B's journal functions (app.dossiers.journal, docs/CONTRACT.md §6), or None if not delivered yet."""
+    try:
+        import importlib
+        mod = importlib.import_module("app.dossiers.journal")
+    except ImportError:
+        return None
+    return getattr(mod, name, None)
 
 
 class ToolError(Exception):
@@ -126,6 +140,7 @@ class AgentRun:
                               input_json=json.dumps(inp, ensure_ascii=False, default=str)[:4000],
                               output_summary=out[:2000], rationale=(rationale or None) and rationale[:500]))
         self.db.flush()
+        self.db.commit()  # each step is visible on the accountant screen as soon as it is done (live trace)
 
     def check_fresh(self) -> None:
         from app.dossiers.service import StaleRevision
@@ -147,6 +162,7 @@ class AgentRun:
                    (" ; ".join(notes) + " ; " if notes else "") + f"{n_inv} pièce(s) à lire · {time.monotonic() - t0:.1f} s",
                    "Lecture déterministe des fichiers (sans IA)")
         self._scan_injections()
+        self._import_journals()
         self._scope()
         self._extract_all()
         fn = getattr(checks, "resolve_versions", None)
@@ -204,10 +220,20 @@ class AgentRun:
                 continue
             if self._has_fields(rd.doc):
                 fm = checks.field_map(self.db, self.case, rd.doc.id)
-                self.trace("extract_invoice", {"document_id": rd.doc.id},
-                           f"« {rd.doc.original_name} » déjà lue (révision précédente) : réutilisée, aucun appel IA",
-                           "Le contenu d'une pièce ne change pas")
-                _ = fm
+                manual = sorted(n for n, f in fm.items() if f.source == "manual")
+                if manual:
+                    pay = fm.get("amount_payable")
+                    if rd.kind == "image" and rd.doc.status == DocStatus.ACTIVE:
+                        rd.doc.status_reason = "Photo : valeurs saisies par le cabinet (correction manuelle)"
+                    self.trace("extract_invoice", {"document_id": rd.doc.id, "saisie_manuelle": manual},
+                               f"« {rd.doc.original_name} » : {len(manual)} champ(s) saisi(s) par le cabinet utilisés "
+                               f"({', '.join(manual)})"
+                               + (f", net à payer {format_tnd(pay.value_millimes)}" if pay and pay.value_millimes else "")
+                               + " ; aucun appel IA", "Une correction du comptable n'est jamais écrasée")
+                else:
+                    self.trace("extract_invoice", {"document_id": rd.doc.id},
+                               f"« {rd.doc.original_name} » déjà lue (révision précédente) : réutilisée, aucun appel IA",
+                               "Le contenu d'une pièce ne change pas")
                 continue
             todo.append(rd)
         if not todo:
@@ -258,13 +284,20 @@ class AgentRun:
                                         "une copie lisible (PDF d'origine ou scan net).")
                         out = f"Photo « {rd.doc.original_name} » non lue par le modèle de vision : copie lisible demandée"
                     else:
-                        out = (f"Photo « {rd.doc.original_name} » non lue : "
-                               + ("modèle indisponible" if self.llm_down else "aucun modèle de vision local configuré")
-                               + " — à vérifier par le cabinet")
+                        why = ("modèle indisponible" if self.llm_down
+                               else "aucun modèle de vision local ; une photo n'est jamais envoyée à un service distant")
+                        rd.doc.status_reason = (f"À vérifier par le cabinet : photo non lue automatiquement ({why}). "
+                                                f"Saisissez les champs : {', '.join(PHOTO_FIELDS_TO_TYPE)}.")[:300]
+                        log_event(self.db, actor="agent", action="document.to_check", case_id=self.case.id,
+                                  inputs={"document_id": rd.doc.id, "reason": "no_vision_model"})
+                        out = (f"Photo « {rd.doc.original_name} » : À VÉRIFIER — {why}. Champs vides, à saisir par le "
+                               f"cabinet (correction manuelle) : {', '.join(PHOTO_FIELDS_TO_TYPE)} ; ils seront "
+                               "utilisés à l'analyse suivante")
                     values = extract.merge({}, None, None)
                     extract.save_fields(self.db, self.case, rd.doc, values)
-                    self.trace("extract_invoice", {"document_id": rd.doc.id, "mode": "vision"},
-                               out + (f" · IA {latency:.1f} s" if calls else ""), "Photo : lecture par modèle de vision")
+                    self.trace("extract_invoice", {"document_id": rd.doc.id, "mode": "photo"},
+                               out + (f" · IA {latency:.1f} s" if calls else ""),
+                               "Une valeur illisible n'est jamais devinée : le cabinet la saisit")
                     continue
                 values = extract.merge({}, data, None, photo=True)
                 mode = f"vision ({vision}) · {latency:.1f} s · champs « à vérifier » (pas de texte pour vérifier les citations)"
@@ -308,8 +341,79 @@ class AgentRun:
                 f"{n_in} débit(s) à justifier, {n_out} hors périmètre, {n_doc} facture(s) lue(s).\n"
                 "Commence par understand_request.")
 
+    # ---- purchase journal (docs/CONTRACT.md §6): C reads the XLSX, B imports and checks ----------------
+    def _import_journals(self) -> None:
+        for rd in self.read:
+            if rd.kind != "journal":
+                continue
+            name = rd.doc.original_name
+            already = self.db.execute(select(func.count(JournalLine.id)).where(
+                JournalLine.document_id == rd.doc.id)).scalar_one()
+            cells = ", ".join(f"{r['cell']} {r['supplier'][:20]} {r['raw_amount'] or '?'}" for r in rd.rows[:5])
+            probs = (" ; à vérifier : " + " ; ".join(rd.problems[:3])) if rd.problems else ""
+            if already:
+                self.trace("read_journal", {"document_id": rd.doc.id},
+                           f"Journal « {name} » : {already} ligne(s) déjà importée(s)", "Le contenu d'un fichier ne change pas")
+                continue
+            fn = journal_api("import_journal")
+            if fn is None:
+                self.trace("read_journal", {"document_id": rd.doc.id, "lignes": len(rd.rows)},
+                           f"Journal « {name} » : {len(rd.rows)} ligne(s) lues ({cells}){probs} — module journal du "
+                           "cabinet absent : non importé", "Lecture déterministe (openpyxl), cellule source gardée")
+                continue
+            lines = fn(self.db, self.case, rd.doc, rd.rows, actor="agent")
+            self.trace("read_journal", {"document_id": rd.doc.id, "lignes": len(lines or [])},
+                       f"Journal « {name} » : {len(lines or [])} ligne(s) importée(s), feuille « {rd.rows[0]['sheet']} » "
+                       f"({cells}){probs}", "Lecture déterministe (openpyxl) ; chaque montant garde sa cellule source")
+
+    def journal_issues(self) -> list[dict]:
+        """Open journal issues from B's check_journal, once every debit has a decision (it compares the journal
+        with the MATCHED debits). Cached on the link state; traced when it changes."""
+        fn = journal_api("check_journal")
+        if fn is None or self.unlinked():
+            return []
+        active = list(self.db.execute(select(JournalLine.id).where(JournalLine.case_id == self.case.id,
+                                                                    JournalLine.active.is_(True))).scalars())
+        if not active:
+            return []
+        key = (tuple(sorted((lk.bank_line_id, lk.status, lk.document_id or 0) for lk in self.links().values())),
+               tuple(sorted(active)))
+        if key == getattr(self, "_jkey", None):
+            return self._jissues
+        results = fn(self.db, self.case) or []
+        issues, ok = [], 0
+        for d in results:
+            status = str(d.get("status") or "")
+            if status in ("ok", "no_debit"):
+                ok += 1
+                continue
+            jid = d.get("journal_line_id") or d.get("line_id") or d.get("id")
+            jl = self.db.get(JournalLine, jid) if jid else None
+            bid = d.get("bank_line_id")
+            bl = self.db.get(BankLine, bid) if bid else None
+            jam = jl.amount_millimes if jl is not None else None
+            issues.append({
+                "kind": {"conflict": "journal_conflict", "duplicate": "journal_duplicate"}.get(status, "journal_review"),
+                "sheet": jl.sheet if jl else d.get("sheet"), "cell": jl.cell if jl else d.get("cell"),
+                "supplier": jl.supplier if jl else d.get("supplier"), "reference": jl.reference if jl else None,
+                "journal_amount": jam, "debit": bl.amount_millimes if bl else None,
+                "date": (bl.op_date or jl.op_date).strftime("%d/%m/%Y") if bl and (bl.op_date or (jl and jl.op_date))
+                else (jl.op_date.strftime("%d/%m/%Y") if jl and jl.op_date else ""),
+                "label": bl.label if bl else (jl.supplier if jl else ""),
+                "diff": (jam - bl.amount_millimes) if (bl is not None and jam is not None) else None,
+                "message": str(d.get("message") or "")[:300]})
+        self._jkey, self._jissues = key, issues
+        self.trace("check_journal", {"lignes": len(results)},
+                   f"Journal : {ok} ligne(s) conforme(s), {len(issues)} écart(s)" + (" — " + " ; ".join(
+                       f"{i['cell']} {i['supplier']} : journal {format_tnd(i['journal_amount'])}"
+                       + (f" vs débit {format_tnd(i['debit'])}, écart {format_tnd(abs(i['diff']))}" if i['diff'] else "")
+                       + (" (ligne en double)" if i["kind"] == "journal_duplicate" else "")
+                       for i in issues) if issues else ""),
+                   "Contrôle déterministe du journal (cabinet) : un écart reste ouvert même à 3/3")
+        return issues
+
     def facts(self) -> compose.Facts:
-        f = compose.build_facts(self.db, self.case, self.review_candidates)
+        f = compose.build_facts(self.db, self.case, self.review_candidates, journal=self.journal_issues())
         f.period = self.period or f.period  # the period decided by understand_request (F2)
         return f
 
@@ -324,7 +428,21 @@ class AgentRun:
                     found.add(m)
         for m in re.findall(r"\b(0?[1-9]|1[0-2])\s*/\s*20\d\d\b", text):
             found.add(int(m))
+        for m in re.findall(r"\b(?:chhar|chahr|chhr|mois|month)\s*(?:n°|no\.?)?\s*(0?[1-9]|1[0-2])\b", text):
+            found.add(int(m))  # « chhar 11 », « mois 11 »
+        for m in re.findall(r"شهر\s*(\d{1,2})", raw):
+            if 1 <= int(m) <= 12:
+                found.add(int(m))
         return found
+
+    def relative_period(self) -> bool:
+        """« le mois dernier », « last month »... : relative to WHEN? -> ask, never guess (F2)."""
+        text = norm(self.case.request_text or "")
+        raw = self.case.request_text or ""
+        return bool(re.search(r"\b(?:(?:le |du |ce )?mois (?:dernier|passe|precedent|prochain|en cours)"
+                              r"|(?:last|previous|this|next) month|chhar elli (?:fet|fat|ja)|ech?chhar elli fet"
+                              r"|recemment|recently)\b", text)
+                    or re.search(r"الشهر\s+(?:الماضي|الفارط|السابق|القادم)", raw))
 
     def bank_month(self) -> str | None:
         months = {f"{b.op_date:%Y-%m}" for b in self.bank_lines(True) if b.op_date}
@@ -335,13 +453,18 @@ class AgentRun:
             return self.case.period
         req = self.months_in_request()
         bank = self.bank_month()
+        if not req and self.relative_period():
+            return None  # « le mois dernier » with no explicit month: ambiguous -> clarification question
+        years = set(re.findall(r"\b(20\d\d)\b", self.case.request_text or ""))
         valid = re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", proposed or "")
-        if valid and (int(proposed[5:]) in req or proposed == bank) and not (len(req) > 1):
+        # the model's period is accepted only if BOTH month and year are supported by the request or the statement
+        # (real qwen3 answered 2023-11 for « novembre » with no year: the year must come from somewhere)
+        year_ok = valid and (proposed[:4] in years or (not years and bank is not None and proposed[:4] == bank[:4]))
+        if valid and year_ok and (int(proposed[5:]) in req or proposed == bank) and not (len(req) > 1):
             return proposed
         if len(req) == 1:
             m = req.pop()
-            years = re.findall(r"\b(20\d\d)\b", self.case.request_text or "")
-            year = years[0] if years else (bank[:4] if bank else None)
+            year = sorted(years)[0] if len(years) == 1 else (bank[:4] if bank and not years else None)
             return f"{year}-{m:02d}" if year else None
         if not req and bank:
             return bank
@@ -375,9 +498,31 @@ class AgentRun:
         period = self.decide_period(str(a.get("period") or "").strip())
         self.intent, self.period = intent, period
         self.period_ambiguous = period is None
+        wrong = self._period_checks()
         obs = {"intention": intent, "periode": period or "ambiguë",
                "suite": "propose_clarification" if period is None else "list_bank_lines"}
+        if wrong:
+            obs["factures_hors_periode"] = wrong
         return obs, f"Intention « {intent} », période {period or 'ambiguë → question au client'}"
+
+    def _period_checks(self) -> list[str]:
+        """Once the period is known: record it on the case (B's date control needs it during THIS analysis;
+        run_analysis_job would set the same value at the end) and run B's invoice controls on every retained
+        invoice, so an invoice of the wrong month is flagged even if no debit matches it."""
+        if not self.period:
+            return []
+        if not self.case.period:
+            self.case.period = self.period
+            self.db.flush()
+        wrong = []
+        for inv in matching.invoices(self.db, self.case):
+            for c in checks.check_invoice(self.db, self.case, inv.document_id):
+                if c.code == "INVOICE_DATE_IN_PERIOD" and not c.ok:
+                    wrong.append(f"{inv.number or inv.name} : {c.message}")
+        if wrong:
+            self.trace("controle_periode", {"periode": self.period},
+                       "Hors période : " + " ; ".join(w[:160] for w in wrong), "Contrôle déterministe de la date (cabinet)")
+        return wrong
 
     def _cands_brief(self, bl: BankLine, k: int = 2) -> list[dict]:
         cands, amb = matching.rank(self.db, self.case, bl, self.used_docs)
@@ -539,6 +684,7 @@ class AgentRun:
                 subject, body = self._template(kind, facts)
                 origin = "gabarit (texte du modèle rejeté : " + "; ".join(problems or ["objet vide"])[:300] + ")"
             else:
+                body = compose.wrap_message(self.case.lang, body)
                 origin = "rédigé par le modèle, vérifié par le code"
         else:
             # HYBRID: the model writes subject + intro; the code inserts every fact (dates, labels, amounts,
@@ -629,7 +775,7 @@ class AgentRun:
                 return
             self.before_model_call()
             res = safe_chat(self.masker, system=SYSTEM, messages=messages, tools=self.offered_tools(),
-                            case_id=self.case.id, max_tokens=700)
+                            case_id=self.case.id, max_tokens=380)  # caps a stray text reply (~70 ms/token)
             self.turns += 1
             self.llm_used = True
             rationale = re.sub(r"\s+", " ", res.text or "").strip()[:300] or None
@@ -672,6 +818,7 @@ class AgentRun:
             self.intent = "missing_documents"
             self.period = self.decide_period("")
             self.period_ambiguous = self.period is None
+            self._period_checks()
         made = ""
         if propose and not self.proposal_ids:
             from app.dossiers.service import create_proposal

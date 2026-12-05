@@ -36,10 +36,12 @@ BROKEN_FILE = "Fichier illisible ou endommagé : merci de le renvoyer."
 @dataclass
 class ReadDoc:
     doc: Document
-    kind: str                       # "bank" | "pdf" | "image" | "skip"
+    kind: str                       # "bank" | "pdf" | "image" | "journal" | "skip"
     pages: list[str] = field(default_factory=list)
     image: bytes | None = None
     note: str = ""
+    rows: list[dict] = field(default_factory=list)      # journal lines read from an XLSX (with source cell)
+    problems: list[str] = field(default_factory=list)
 
 
 def strip_accents(s: str) -> str:
@@ -142,6 +144,107 @@ def parse_bank_csv(data: bytes) -> tuple[list[dict], list[str]]:
     return rows, problems
 
 
+# ---- Purchase journal (XLSX) — docs/CONTRACT.md §6 --------------------------------------------------
+_J_HEADERS = {
+    "date": ("date", "date facture", "date de facture", "date operation", "date piece", "date ecriture"),
+    "supplier": ("fournisseur", "supplier", "tiers", "raison sociale", "nom", "libelle", "intitule", "compte"),
+    "reference": ("reference", "ref", "ref.", "n facture", "n° facture", "no facture", "numero", "numero facture",
+                  "piece", "n piece", "n° piece", "invoice", "facture"),
+    "amount": ("montant a payer", "net a payer", "montant", "montant ttc", "total ttc", "ttc", "amount", "debit",
+               "total", "a payer", "montant paye"),
+    "currency": ("devise", "currency", "monnaie"),
+}
+
+
+def cell_amount(value) -> tuple[str | None, int | None]:
+    """(raw text, millimes) from an Excel cell. Numbers go through Decimal (never float arithmetic);
+    more than 3 decimals or unparsable text -> None (ambiguous: a human decides)."""
+    from decimal import Decimal, InvalidOperation
+    if value is None or isinstance(value, bool) or (isinstance(value, str) and not value.strip()):
+        return None, None
+    if isinstance(value, int):
+        return str(value), value * 1000
+    if isinstance(value, (float, Decimal)):
+        try:
+            d = Decimal(repr(value)) if isinstance(value, float) else value
+        except InvalidOperation:
+            return str(value), None
+        if d != d.quantize(Decimal("0.001")):
+            return str(value), None
+        return str(value), int(d * 1000)
+    raw = str(value).strip()
+    try:
+        return raw, parse_tnd(raw)
+    except AmountFormatError:
+        return raw, None
+
+
+def _cell_date(value) -> date | None:
+    from datetime import datetime
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return parse_date(str(value)) if value is not None else None
+
+
+def parse_journal_xlsx(data: bytes) -> tuple[list[dict], list[str]]:
+    """Read every sheet that has a recognizable header (date + amount at least).
+    Row: {sheet, cell (amount cell, e.g. "D4"), row_index, op_date, supplier, reference, raw_amount,
+    amount_millimes (None if ambiguous), currency}. Formulas are read as their cached values."""
+    import openpyxl
+    from openpyxl.utils import get_column_letter
+    wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
+    rows: list[dict] = []
+    problems: list[str] = []
+    try:
+        for ws in wb.worksheets:
+            cols: dict[str, int] = {}
+            header_row = None
+            for r_idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
+                cells = list(row)
+                if header_row is None:
+                    if r_idx > 15:
+                        break
+                    names = [norm(str(c)).replace("_", " ").rstrip(" :") if c is not None else "" for c in cells]
+                    found: dict[str, int] = {}
+                    for key, aliases in _J_HEADERS.items():
+                        for i, n in enumerate(names):
+                            if n and (n in aliases or any(n.startswith(a + " ") for a in aliases if len(a) > 3)):
+                                found.setdefault(key, i)
+                                break
+                    if "date" in found and "amount" in found:
+                        cols, header_row = found, r_idx
+                    continue
+                if not any(c is not None and str(c).strip() for c in cells):
+                    continue
+                def get(key):
+                    i = cols.get(key)
+                    return cells[i] if i is not None and i < len(cells) else None
+                supplier = str(get("supplier") or "").strip()
+                if norm(supplier).startswith("total") or any(norm(str(c)).startswith("total") for c in cells[:2] if c):
+                    continue  # subtotal / total row: not an entry
+                raw, amount = cell_amount(get("amount"))
+                op_date = _cell_date(get("date"))
+                cell = f"{get_column_letter(cols['amount'] + 1)}{r_idx}"
+                if raw is None and not supplier:
+                    continue
+                if amount is None:
+                    problems.append(f"{ws.title}!{cell} : montant illisible ou ambigu « {(raw or '')[:20]} »")
+                if op_date is None:
+                    problems.append(f"{ws.title}!{cell} : date illisible")
+                ref = get("reference")
+                rows.append({"sheet": ws.title[:100], "cell": cell, "row_index": r_idx, "op_date": op_date,
+                             "supplier": supplier[:255], "reference": (str(ref).strip()[:100] if ref else None),
+                             "raw_amount": (raw or "")[:50] or None, "amount_millimes": amount,
+                             "currency": (str(get("currency") or "TND").strip()[:3].upper() or "TND")})
+            if header_row is None:
+                problems.append(f"feuille « {ws.title} » : en-tête non reconnu (date, fournisseur, montant)")
+    finally:
+        wb.close()
+    return rows, problems
+
+
 # ---- PDF / image ------------------------------------------------------------------------------
 def pdf_pages(data: bytes) -> list[str]:
     import pymupdf
@@ -241,6 +344,20 @@ def ingest_case(db: Session, case: Case) -> tuple[list[ReadDoc], list[str]]:
                 continue
             notes.append(f"Photo « {doc.original_name} » nette (netteté {sharp:.0f})")
             out.append(ReadDoc(doc, "image", image=data))
+        elif doc.mime.endswith("spreadsheetml.sheet"):
+            doc.family = DocFamily.JOURNAL
+            try:
+                rows, problems = parse_journal_xlsx(data)
+            except Exception:  # noqa: BLE001
+                mark_unreadable(db, case, doc, "Fichier Excel illisible : merci de renvoyer le journal (XLSX).")
+                out.append(ReadDoc(doc, "skip", note="xlsx endommagé"))
+                continue
+            if not rows:
+                mark_unreadable(db, case, doc, "Journal Excel sans ligne lisible : en-tête attendu Date / Fournisseur / "
+                                               "Référence / Montant à payer.")
+                out.append(ReadDoc(doc, "skip", note="journal vide"))
+                continue
+            out.append(ReadDoc(doc, "journal", rows=rows, problems=problems))
         else:
             notes.append(f"« {doc.original_name} » : type non traité par l'agent ({doc.family})")
             out.append(ReadDoc(doc, "skip", note="type non traité"))

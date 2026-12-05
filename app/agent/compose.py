@@ -21,7 +21,7 @@ from app.dossiers import checks
 
 @dataclass
 class Item:
-    kind: str                     # missing | conflict | review | unreadable
+    kind: str                     # missing | conflict | review | unreadable | journal_conflict | journal_duplicate | journal_review
     date: str = ""
     label: str = ""
     debit: int | None = None
@@ -33,6 +33,13 @@ class Item:
     candidates: list[str] = field(default_factory=list)
     doc_name: str = ""
     reason: str = ""
+    sheet: str | None = None             # journal: proof = sheet + cell
+    cell: str | None = None
+    journal_amount: int | None = None
+
+    @property
+    def is_journal(self) -> bool:
+        return self.kind.startswith("journal_")
 
 
 @dataclass
@@ -46,10 +53,16 @@ class Facts:
     allowed_amounts: set[int]
     known_numbers: set[str]
     known_dates: set[str]
+    wrong_period: list[dict] = field(default_factory=list)   # informative: invoice outside the period (not counted)
 
     @property
     def has_problems(self) -> bool:
         return bool(self.items)
+
+    @property
+    def journal_only(self) -> bool:
+        """3/3 justified but the purchase journal still disagrees: ask ONLY for the corrected journal."""
+        return bool(self.items) and all(it.is_journal for it in self.items)
 
     def required_amounts(self) -> set[int]:
         req = set()
@@ -86,7 +99,8 @@ def _period_label(period: str | None, lang: str) -> str:
     return {"fr": f"de {m}/{y}", "en": f"for {m}/{y}", "ar": f"لشهر {m}/{y}"}.get(lang, f"de {m}/{y}")
 
 
-def build_facts(db: Session, case: Case, review_candidates: dict[int, list[str]] | None = None) -> Facts:
+def build_facts(db: Session, case: Case, review_candidates: dict[int, list[str]] | None = None,
+                journal: list[dict] | None = None) -> Facts:
     rev = case.revision
     items: list[Item] = []
     allowed: set[int] = set()
@@ -160,17 +174,57 @@ def build_facts(db: Session, case: Case, review_candidates: dict[int, list[str]]
                                          "d'origine ou un scan net."))
     out_scope = [f"{b.op_date:%d/%m/%Y} « {b.label} » {format_tnd(b.amount_millimes)} TND ({b.scope_reason or 'hors périmètre'})"
                  if b.op_date else f"« {b.label} »" for b in lines.values() if not b.in_scope]
+    for j in journal or []:   # purchase-journal issues found by B's check_journal (docs/CONTRACT.md §6)
+        it = Item(j["kind"], date=j.get("date") or "", label=j.get("label") or j.get("supplier") or "",
+                  debit=j.get("debit"), number=None, supplier=j.get("supplier"), diff=j.get("diff"),
+                  sheet=j.get("sheet"), cell=j.get("cell"), journal_amount=j.get("journal_amount"),
+                  reason=j.get("message") or "")
+        if j.get("reference"):
+            it.candidates = [j["reference"]]
+            numbers.add(j["reference"])
+        for v in (it.debit, it.journal_amount, it.diff):
+            if v is not None:
+                allowed.add(abs(v))
+        if it.date:
+            dates.add(it.date)
+        items.append(it)
+    wrong_period = []
+    for c in db.execute(select(CheckResult).where(
+            CheckResult.case_id == case.id, CheckResult.revision == rev, CheckResult.code == "INVOICE_DATE_IN_PERIOD",
+            CheckResult.ok.is_(False), CheckResult.bank_line_id.is_(None))).scalars():
+        d = db.get(Document, c.document_id) if c.document_id else None
+        if d is None or d.status != DocStatus.ACTIVE:
+            continue
+        fm = checks.field_map(db, case, d.id)
+        wrong_period.append({"number": fm["invoice_number"].value_text if fm.get("invoice_number") else d.original_name,
+                             "supplier": fm["supplier_name"].value_text if fm.get("supplier_name") else None,
+                             "date": c.observed or ""})
     t = checks.totals(db, case)
     for k in ("total_ht", "total_vat", "total_ttc", "total_stamp", "total_payable"):
         allowed.add(getattr(t, k))
-    return Facts(case.lang or "fr", case.period, items, justified, out_scope, dict(t.display), allowed, numbers, dates)
+    return Facts(case.lang or "fr", case.period, items, justified, out_scope, dict(t.display), allowed, numbers, dates,
+                 wrong_period)
+
+
+def _journal_kind_fr(it: Item) -> str:
+    return {"journal_conflict": "écart", "journal_duplicate": "ligne en double"}.get(it.kind, "à vérifier")
+
+
+def _journal_where(it: Item) -> str:
+    ref = f", {it.candidates[0]}" if it.candidates else ""
+    return f"feuille « {it.sheet or '?'} » cellule {it.cell or '?'} ({it.supplier or '?'}{ref})"
 
 
 def facts_text(f: Facts) -> str:
     """Compact neutral facts for the model (French)."""
     out = []
     for it in f.items:
-        if it.kind == "missing":
+        if it.is_journal:
+            out.append(f"- JOURNAL ({_journal_kind_fr(it)}) : {_journal_where(it)} : " + (
+                f"journal {format_tnd(it.journal_amount)} TND" if it.journal_amount is not None else "montant illisible")
+                + (f", débit du {it.date} « {it.label} » {format_tnd(it.debit)} TND" if it.debit is not None else "")
+                + (f", écart {format_tnd(abs(it.diff))} TND" if it.diff else "") + ". Demander le journal corrigé.")
+        elif it.kind == "missing":
             out.append(f"- MANQUANTE : débit du {it.date} « {it.label} » {format_tnd(it.debit)} TND, aucune facture.")
         elif it.kind == "unreadable":
             out.append(f"- ILLISIBLE : pièce « {it.doc_name} » : {it.reason}")
@@ -207,6 +261,9 @@ def verify(f: Facts, subject: str, body: str) -> list[str]:
         problems.append("jeton de masquage dans le texte")
     elif re.search(r"\[[^\]\n]{2,40}\]|<[^>\n]{2,40}>|\{[^}\n]{2,40}\}", text):
         problems.append("espace réservé laissé dans le texte (ex. [Nom])")
+    lang = language_problem(f.lang, text)
+    if lang:
+        problems.append(lang)
     quoted = _money_in(text)
     unknown = quoted - f.allowed_amounts
     if unknown:
@@ -264,6 +321,9 @@ def verify_intro(f: Facts, subject: str, intro: str) -> list[str]:
         problems.append("introduction trop longue")
     if re.search(r"\[[^\]\n]{2,40}\]|<[^>\n]{2,40}>|\{[^}\n]{2,40}\}", text):
         problems.append("espace réservé laissé dans le texte (ex. [Nom])")
+    lang = language_problem(f.lang, text)
+    if lang:
+        problems.append(lang)
     unknown = _money_in(text) - f.allowed_amounts
     if unknown:
         problems.append("montant(s) absent(s) des faits : " + ", ".join(format_tnd(x) for x in sorted(unknown)))
@@ -281,14 +341,52 @@ def verify_intro(f: Facts, subject: str, intro: str) -> list[str]:
 def template_reminder(f: Facts, intro: str | None = None, subject: str | None = None) -> tuple[str, str]:
     L = f.lang
     per = _period_label(f.period, L)
-    subj = subject or _t(L, f"Pièces à compléter {per}", f"Documents needed {per}", f"وثائق ناقصة {per}")
-    parts = _opening(L, intro, _t(L, f"Après analyse de votre relevé bancaire {per}, nous avons besoin des éléments suivants :",
-                                  f"After reviewing your bank statement {per}, we need the following:",
-                                  f"بعد مراجعة كشف حسابكم البنكي {per}، نحتاج إلى ما يلي:"))
+    if f.journal_only:
+        if subject and not re.search(r"journal|دفتر", subject, re.I):
+            subject = None  # the client must see at a glance that only the journal is concerned
+        subj = subject or _t(L, f"Journal des achats à corriger {per}", f"Purchase journal to correct {per}",
+                             f"دفتر المشتريات يحتاج تصحيحا {per}")
+        default = _t(L, f"Toutes vos opérations bancaires {per} sont justifiées par vos factures. Seul votre journal "
+                        "des achats présente encore un écart :",
+                     f"All your bank operations {per} are matched with your invoices. Only your purchase journal "
+                     "still shows a difference:",
+                     f"كل عملياتكم البنكية {per} مبررة بفواتيركم. يبقى فقط فارق في دفتر المشتريات:")
+    else:
+        subj = subject or _t(L, f"Pièces à compléter {per}", f"Documents needed {per}", f"وثائق ناقصة {per}")
+        default = _t(L, f"Après analyse de votre relevé bancaire {per}, nous avons besoin des éléments suivants :",
+                     f"After reviewing your bank statement {per}, we need the following:",
+                     f"بعد مراجعة كشف حسابكم البنكي {per}، نحتاج إلى ما يلي:")
+    parts = _opening(L, intro, default)
     tnd = " TND"
     for it in f.items:
         amt = format_tnd(it.debit) + tnd if it.debit is not None else ""
-        if it.kind == "missing":
+        if it.is_journal:
+            where = _t(L, f"feuille « {it.sheet or '?'} », cellule {it.cell or '?'}",
+                       f"sheet \"{it.sheet or '?'}\", cell {it.cell or '?'}", f"الورقة «{it.sheet or '?'}»، الخانة {it.cell or '?'}")
+            who = (it.supplier or "?") + (f", {it.candidates[0]}" if it.candidates else "")
+            jam = format_tnd(it.journal_amount) + tnd if it.journal_amount is not None else "?"
+            diff = format_tnd(abs(it.diff)) + tnd if it.diff else ""
+            if it.kind == "journal_duplicate":
+                parts.append(_t(L, f"- Journal des achats, {where} ({who}, {jam}) : cette ligne apparaît deux fois. "
+                                   "Merci de supprimer le doublon et de nous renvoyer le journal corrigé.",
+                                f"- Purchase journal, {where} ({who}, {jam}): this line appears twice. Please remove the "
+                                "duplicate and send us the corrected journal.",
+                                f"- دفتر المشتريات، {where} ({who}، {jam}): هذا السطر مكرر. يرجى حذف التكرار وإرسال الدفتر المصحح."))
+            elif it.debit is not None:
+                parts.append(_t(L, f"- Journal des achats, {where} ({who}) : {jam} au journal alors que le débit du "
+                                   f"{it.date} « {it.label} » est de {amt}" + (f" (écart de {diff})" if diff else "")
+                                   + ". Merci de nous renvoyer le journal corrigé.",
+                                f"- Purchase journal, {where} ({who}): {jam} in the journal but the debit of {it.date} "
+                                f"\"{it.label}\" is {amt}" + (f" (difference {diff})" if diff else "")
+                                + ". Please send us the corrected journal.",
+                                f"- دفتر المشتريات، {where} ({who}): {jam} في الدفتر بينما الخصم بتاريخ {it.date} "
+                                f"«{it.label}» هو {amt}" + (f" (فارق {diff})" if diff else "") + ". يرجى إرسال الدفتر المصحح."))
+            else:
+                parts.append(_t(L, f"- Journal des achats, {where} ({who}, {jam}) : ligne à vérifier"
+                                   + (f" ({it.reason[:120]})" if it.reason else "") + ". Merci de nous confirmer ou corriger.",
+                                f"- Purchase journal, {where} ({who}, {jam}): line to check. Please confirm or correct it.",
+                                f"- دفتر المشتريات، {where} ({who}، {jam}): سطر يحتاج تثبتا. يرجى التأكيد أو التصحيح."))
+        elif it.kind == "missing":
             parts.append(_t(L, f"- Débit du {it.date} « {it.label} » de {amt} : merci de nous transmettre la facture correspondante.",
                             f"- Debit of {it.date} \"{it.label}\" for {amt}: please send us the matching invoice.",
                             f"- خصم بتاريخ {it.date} «{it.label}» بمبلغ {amt}: يرجى إرسال الفاتورة المقابلة."))
@@ -312,8 +410,10 @@ def template_reminder(f: Facts, intro: str | None = None, subject: str | None = 
                    f"- الفاتورة {inv}: المبلغ المستحق {pay}، الخصم بتاريخ {it.date} «{it.label}» بمبلغ {amt}"
                       + (f" (فارق {diff})" if diff else "") + ". يرجى إرسال فاتورة تصحيحية أو توضيح.")
             parts.append(s)
-            for d in it.details[:2]:
-                parts.append(f"  · {d}")
+            if L == "fr":  # the control details are written in French by the code: never mix languages
+                for d in it.details[:2]:
+                    parts.append(f"  · {d}")
+    parts += _wrong_period_lines(f)
     parts += ["", _t(L, "Vous pouvez déposer ces documents directement dans votre espace Mizan.",
                      "You can upload these documents directly in your Mizan space.",
                      "يمكنكم إيداع هذه الوثائق مباشرة في فضائكم على ميزان."),
@@ -340,8 +440,57 @@ def template_summary(f: Facts, intro: str | None = None, subject: str | None = N
         body.append(_t(L, f"{len(f.out_of_scope)} opération(s) bancaire(s) hors périmètre (frais, salaires…) n'appellent pas de facture.",
                        f"{len(f.out_of_scope)} bank operation(s) out of scope (fees, salaries…) need no invoice.",
                        f"{len(f.out_of_scope)} عملية بنكية خارج النطاق (مصاريف، أجور…) لا تتطلب فاتورة."))
+    body += _wrong_period_lines(f)
     body += ["", _t(L, "Cordialement,\nLe cabinet", "Best regards,\nThe accounting firm", "مع التحية،\nالمكتب")]
     return subj, "\n".join(body)
+
+
+def wrap_message(lang: str, text: str) -> str:
+    """Greeting + closing around a short model-written question, in the case language."""
+    text = text.strip()
+    if not _GREETING.match(text):
+        text = _t(lang, "Bonjour,", "Hello,", "السلام عليكم،") + "\n\n" + text
+    if not re.search(r"cordialement|regards|sincerely|التحية|تحياتنا", text, re.I):
+        text += "\n\n" + _t(lang, "Cordialement,\nLe cabinet", "Best regards,\nThe accounting firm", "مع التحية،\nالمكتب")
+    return text
+
+
+def _wrong_period_lines(f: Facts) -> list[str]:
+    """Informative: an invoice of another month is kept but not counted for this period (never deleted)."""
+    if not f.wrong_period:
+        return []
+    L = f.lang
+    per = _period_label(f.period, L)
+    out = ["", _t(L, "À noter :", "Please note:", "ملاحظة:")]
+    for w in f.wrong_period:
+        who = w["number"] + (f" ({w['supplier']})" if w.get("supplier") else "")
+        out.append(_t(L, f"- La facture {who} du {w['date']} ne relève pas de la période {per} : elle est conservée "
+                         "mais n'est pas comptée ici.",
+                      f"- Invoice {who} dated {w['date']} does not belong to the period {per}: it is kept but not "
+                      "counted here.",
+                      f"- الفاتورة {who} بتاريخ {w['date']} لا تخص الفترة {per}: نحتفظ بها لكنها غير محتسبة هنا."))
+    return out
+
+
+_FR_WORDS = {"le", "la", "les", "des", "nous", "vous", "votre", "vos", "pour", "merci", "bonjour", "est", "sont",
+             "une", "du", "de", "pièces", "factures", "relance", "dossier", "avec", "que", "qui"}
+_EN_WORDS = {"the", "we", "you", "your", "please", "for", "is", "are", "hello", "dear", "thank", "of", "and",
+             "invoices", "missing", "file", "to", "our", "with", "documents"}
+
+
+def language_problem(lang: str, text: str) -> str | None:
+    """The client must read ONE language: the case language (fr / ar / en)."""
+    arabic = len(re.findall(r"[؀-ۿ]", text))
+    words = re.findall(r"[a-zà-ÿ']+", text.lower())
+    fr = sum(w in _FR_WORDS for w in words)
+    en = sum(w in _EN_WORDS for w in words)
+    if lang == "ar":
+        ok = arabic >= 10 and arabic >= len(re.findall(r"[A-Za-zÀ-ÿ]", text)) * 0.6
+    elif lang == "en":
+        ok = arabic == 0 and en > fr
+    else:
+        ok = arabic == 0 and fr >= en
+    return None if ok else f"texte du modèle pas dans la langue du dossier ({lang})"
 
 
 def template_clarification(lang: str) -> tuple[str, str]:
