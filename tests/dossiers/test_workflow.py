@@ -204,29 +204,97 @@ def _summary(id_, status, due=None, created=datetime(2026, 12, 1, 9, 0)):
                        revision=1, due_date=due, created_at=created, updated_at=created)
 
 
-def test_priority_validation_first_then_due_date_then_age():
+def test_priority_due_date_then_age_closed_last():
     today = date(2026, 12, 5)
     a = _summary(1, "received", due=date(2026, 12, 6))
     b = _summary(2, "waiting_validation", due=date(2026, 12, 20))
     c = _summary(3, "received", due=date(2026, 12, 3))               # overdue
-    d = _summary(4, "received", created=datetime(2026, 11, 20, 8, 0))  # no due date, oldest
+    d = _summary(4, "received", created=datetime(2026, 11, 20, 8, 0))  # no due date, no period, oldest
     e = _summary(5, "received", created=datetime(2026, 11, 25, 8, 0))
-    ranked = checks.prioritize([a, b, c, d, e], today=today)
-    assert [s.id for s in ranked] == [2, 3, 1, 4, 5]
-    assert [s.priority_rank for s in ranked] == [1, 2, 3, 4, 5]
-    assert "attend votre validation" in ranked[0].priority_reason
-    assert "en retard de 2 j" in ranked[1].priority_reason
-    assert "demain" in ranked[2].priority_reason
+    f = _summary(6, "done", due=date(2026, 12, 1))                   # closed: always last
+    ranked = checks.prioritize([a, b, c, d, e, f], today=today)
+    assert [s.id for s in ranked] == [3, 1, 2, 4, 5, 6]
+    assert [s.priority_rank for s in ranked] == [1, 2, 3, 4, 5, 6]
+    assert ranked[0].priority_reason.startswith("échéance le 03/12 (en retard de 2 j)")
+    assert "demain" in ranked[1].priority_reason
+    assert "attend votre validation" in ranked[2].priority_reason
+    assert ranked[3].priority_reason.startswith("sans échéance")
+    assert ranked[5].priority_reason.startswith("terminé")
+
+
+def test_priority_reason_reads_in_5_seconds():
+    today = date(2026, 12, 5)
+    s = _summary(1, "waiting_validation", due=date(2026, 12, 10))
+    s.counters.conflict, s.counters.journal_open, s.counters.missing = 1, 1, 1
+    t = _summary(2, "received")
+    t.period = "2026-11"                                              # no due date -> 28/12 by default
+    r = {x.id: x.priority_reason for x in checks.prioritize([s, t], today=today, client_replied={1})}
+    assert r[1].startswith("échéance le 10/12 (dans 5 j) · 2 écarts à traiter · 1 pièce manquante · "
+                           "réponse client reçue · attend votre validation")
+    assert r[2].startswith("échéance le 28/12 (dans 23 j) — par défaut : déclaration du 28")
+    assert checks.default_due("2026-12") == date(2027, 1, 28) and checks.default_due("le mois dernier") is None
 
 
 def test_list_cases_is_prioritized(db, seeded, fake_agent):
     sami, expert = seeded["users"]["sami"], seeded["users"]["expert"]
     first = service.create_case(db, sami, "ancien", "2026-11", due_date=date(2026, 12, 31))
-    second = service.create_case(db, sami, "récent", "2026-11")
-    _analyze(db, expert, second)                                      # -> waiting_validation
+    second = service.create_case(db, sami, "récent", "2026-11", due_date=date(2026, 12, 10))
+    third = service.create_case(db, sami, "sans période", None)
     ranked = service.list_cases(db, expert)
-    assert [s.id for s in ranked] == [second.id, first.id]
-    assert ranked[0].priority_reason.startswith("attend votre validation")
+    assert [s.id for s in ranked] == [second.id, first.id, third.id]
+    assert ranked[0].priority_reason.startswith("échéance le 10/12")
+
+
+def test_client_reply_after_reminder_is_shown_in_the_queue(db, seeded, fake_agent):
+    sami, expert = seeded["users"]["sami"], seeded["users"]["expert"]
+    case = service.create_case(db, sami, "x", "2026-11")
+    case = _analyze(db, expert, case)
+    _approve(db, expert, case, _pending(db, case))                    # reminder sent to the client
+    assert "réponse client reçue" not in service.list_cases(db, expert)[0].priority_reason
+    service.add_document(db, sami, case, "reponse.pdf", PDF)
+    db.commit()
+    assert "réponse client reçue" in service.list_cases(db, expert)[0].priority_reason
+
+
+# ---- F10: two independent cases (Sami / Leila) ------------------------------------------------------------
+def _snapshot(db, case_id):
+    db.expire_all()
+    c = db.get(Case, case_id)
+    props = sorted((p.id, p.status) for p in db.execute(select(Proposal).where(Proposal.case_id == case_id)).scalars())
+    msgs = db.execute(select(func.count(Message.id)).where(Message.case_id == case_id)).scalar_one()
+    return c.revision, c.status, props, msgs, checks.counters(db, c).model_dump()
+
+
+def test_two_clients_cases_are_independent(db, seeded, fake_agent, make_client):
+    from tests.conftest import login
+    sami, leila, expert = seeded["users"]["sami"], seeded["users"]["leila"], seeded["users"]["expert"]
+    cs = _analyze(db, expert, service.create_case(db, sami, "Sami novembre", "2026-11"))
+    cl = _analyze(db, expert, service.create_case(db, leila, "Leila novembre", "2026-11"))
+    before = _snapshot(db, cl.id)
+
+    _approve(db, expert, cs, _pending(db, cs))                         # approve in Sami's case
+    assert _snapshot(db, cl.id) == before
+    service.add_document(db, sami, db.get(Case, cs.id), "f.pdf", PDF)  # Sami uploads
+    db.commit()
+    assert _snapshot(db, cl.id) == before
+    cs = _analyze(db, expert, db.get(Case, cs.id))
+    p = _pending(db, cs)
+    service.decide(db, expert, cs, p.id, DecisionIn(action="reject", seen_content_hash=p.content_hash,
+                                                    reason="Ton à revoir"))
+    assert _snapshot(db, cl.id) == before                              # reject in Sami's case: Leila untouched
+
+    # and the other way round: deciding in Leila's case never touches Sami's
+    sami_before = _snapshot(db, cs.id)
+    _approve(db, expert, db.get(Case, cl.id), _pending(db, cl))
+    assert _snapshot(db, cs.id) == sami_before
+
+    # Leila never sees anything of Sami's case
+    c = make_client()
+    login(c, "leila")
+    assert c.get(f"/api/cases/{cs.id}").status_code == 404
+    assert c.get(f"/api/cases/{cs.id}/messages").status_code == 404
+    assert [x["id"] for x in c.get("/api/cases").json()] == [cl.id]
+    assert all(m.get("case_id", cl.id) == cl.id for m in c.get("/api/inbox").json())
 
 
 def test_summary_tells_whether_last_analysis_used_the_model(db, seeded, fake_agent):

@@ -180,7 +180,9 @@ def test_correction_needs_accountant_reason_and_valid_amount(db, seeded):
         assert e.value.status_code == code
 
 
-def test_client_never_sees_the_journal_nor_corrects_it(db, seeded, make_client):
+def test_client_never_sees_the_journal_nor_corrects_it(db, seeded, make_client, monkeypatch):
+    from tests.agent.fakes import install_fake_model
+    install_fake_model(monkeypatch)                   # the correction relaunches the analysis
     sami, expert = seeded["users"]["sami"], seeded["users"]["expert"]
     case, _ = _justified_case(db, seeded)
     v1, _ = _import(db, seeded, case, DEMO / "01-depart" / "journal_achats_novembre.xlsx")
@@ -202,3 +204,48 @@ def test_client_never_sees_the_journal_nor_corrects_it(db, seeded, make_client):
                  headers={"X-CSRF-Token": tok})
     assert r.status_code == 200, r.text
     assert r.json()["replaces_id"] == v1[2].id
+
+
+# ---- correction through the API relaunches the analysis (defect seen at 21:30) ----------------------------
+def test_api_correction_relaunches_analysis_3_of_3_and_closes_the_gap(db, seeded, make_client, monkeypatch):
+    """Real demo files, real agent + fake model (no network). Before: 3/3 + journal gap 100,000. The accountant
+    corrects D4 696,000 -> 596,000 with a reason: the analysis runs again by itself -> still 3/3, journal_open 0,
+    the original line stays visible (inactive), audit journal.corrected."""
+    from tests.agent.fakes import install_fake_model
+    install_fake_model(monkeypatch)
+    sami = seeded["users"]["sami"]
+    case = service.create_case(db, sami, "Novembre", period="2026-11")
+    for f in [DEMO / "01-depart" / "releve_bancaire_novembre.csv", DEMO / "01-depart" / "Facture_A-101_Atlas.pdf",
+              DEMO / "02-reponse" / "Facture_A-102_Sahel.pdf",
+              DEMO / "02-reponse" / "Facture_A-103-R_Cap_rectificative.pdf",
+              DEMO / "01-depart" / "journal_achats_novembre.xlsx"]:
+        service.add_document(db, sami, case, f.name, f.read_bytes())
+    db.commit()
+    acc = make_client()
+    tok = login(acc, "expert")
+    assert acc.post(f"/api/cases/{case.id}/analyze", headers={"X-CSRF-Token": tok}).status_code == 200
+    v = acc.get(f"/api/cases/{case.id}").json()
+    c = v["case"]["counters"]
+    assert (c["justified"], c["bank_lines_in_scope"], c["journal_open"]) == (3, 3, 1)
+    cap = next(j for j in v["journal_lines"] if j["active"] and j["status"] == "conflict")
+    assert cap["amount_millimes"] == 696_000 and cap["cell"] == "D4"
+    rev = v["case"]["revision"]
+
+    r = acc.post(f"/api/cases/{case.id}/journal/{cap['id']}/correction",
+                 data={"amount": "596,000", "reason": "Montant vérifié sur la facture A-103-R"},
+                 headers={"X-CSRF-Token": tok})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "analyzing" and r.json()["revision"] == rev + 1
+
+    v = acc.get(f"/api/cases/{case.id}").json()                     # TestClient ran the background analysis
+    c = v["case"]["counters"]
+    assert v["case"]["revision"] == rev + 1 and v["case"]["status"] == "waiting_validation"
+    assert (c["justified"], c["bank_lines_in_scope"], c["journal_open"]) == (3, 3, 0)
+    by_id = {j["id"]: j for j in v["journal_lines"]}
+    assert by_id[cap["id"]]["active"] is False and by_id[cap["id"]]["amount_millimes"] == 696_000
+    assert by_id[cap["id"]]["message"] == "Remplacée par une correction du cabinet"
+    new = next(j for j in v["journal_lines"] if j["replaces_id"] == cap["id"])
+    assert new["active"] and new["status"] == "ok" and new["corrected_by"] and new["correction_reason"]
+    assert [p["kind"] for p in v["proposals"] if p["status"] == "pending"] == ["summary"]
+    ev = db.execute(select(Event).where(Event.action == "journal.corrected", Event.case_id == case.id)).scalar_one()
+    assert ev.actor.startswith("user:") and ev.ts

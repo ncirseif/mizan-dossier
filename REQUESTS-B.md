@@ -3,52 +3,40 @@
 All v0 requests (mizan.js approve bug, recover at startup, CONTRACT.md) are merged in mizan-v1 — thanks.
 **Nothing new to change outside my folders in this zip.**
 
-## v1.3 → this zip: Excel journal (CONTRACT §6) — done
-New file `app/dossiers/journal.py` (signatures exactly as in the contract):
-- `import_journal(db, case, document, rows, actor="agent") -> list[JournalLine]` — idempotent per document
-  (C may call it again: returns the existing lines). A newer journal file (higher document id) deactivates every
-  older active line, corrections included, and sets `replaces_id` (same supplier + date, else same row). An older
-  file imported after a newer one is stored inactive. Amount: `amount_millimes`, else `parse_tnd(raw_amount)`,
-  unreadable → `None` → status `review`.
-- `check_journal(db, case) -> list[dict]` — one `CheckResult JOURNAL_MATCHES_DEBIT` per active line (expected =
-  debit, observed = journal), idempotent per revision. Each dict: `journal_line_id, status, bank_line_id, sheet,
-  cell, supplier, reference, date, amount, debit, gap, expected, observed, message`.
-  Rule (plain code): duplicate (same date+supplier+amount) first → `duplicate`; then same amount ±1 millime and
-  date ±7 days → `ok` (debit whose label names the supplier wins; each debit used once); then same supplier
-  (label) ±7 days, other amount → `conflict` with the exact gap; nothing → `no_debit`; tie → `review`.
-- `correct_journal_line(db, user, case, line_id, amount_text, reason) -> JournalLine` — 403 non-accountant,
-  400 no reason / bad amount, 404 other case, 409 line already replaced or analysis running. New active row
-  (`document_id=None`, `replaces_id`, `corrected_by="user:<id>"`), revision +1 (proposals stale), status →
-  `received`, audit `journal.corrected`.
-- Route `POST /api/cases/{id}/journal/{line_id}/correction` — **form fields `amount`, `reason`** + csrf
-  (`csrf_token` field or `X-CSRF-Token` header), `require_accountant` + `load_case_for`.
-- `Counters.journal_lines` / `journal_open`, `case_alerts` items `{"type": "journal_conflict", "status": ...}`
-  (conflict / duplicate / review), `CaseView.journal_lines` for the accountant only (originals included, inactive,
-  with message « Remplacée par une correction du cabinet » / « … un journal plus récent »). Client: `[]`.
-- Also exported (pure, no writes): `evaluate_journal(db, case)`, `journal_counts(db, case)`, `journal_alerts`.
-- **The "paiement justifié" counters never change because of the journal**: tested 3/3 + `journal_open == 1`.
+## v1.6 → this zip (23:00)
+**Nothing to change outside my folders.** One note for D and one for the README below.
 
-### For Saif — `docs/CONTRACT.md` §6 + `app/core/contracts.py` comment (2 small edits)
-1. `Counters.journal_open` comment says « entry without debit » is open. Per the brief, `no_debit` (unpaid invoice)
-   is **informative only** and NOT counted in `journal_open` (otherwise an unpaid invoice would force a reminder
-   asking for a corrected journal). Change the comment to: `# open journal issues: conflict, duplicate, review`.
-2. §6 B rows: add « route body = form `amount`, `reason` » and `check_link(..., ambiguous_candidates=None)` (below).
+### 1. Journal correction relaunches the analysis (defect seen at 21:30)
+`POST /api/cases/{id}/journal/{line_id}/correction` now does `service.mark_analyzing` +
+`background.add_task(service.run_analysis_job, …)` right after the correction (like `/analyze`), so the screen
+never falls to « 0 justifié sur 3 ». Answer: `{journal_line_id, replaces_id, amount, revision, status: "analyzing"}`.
+A closed (`done`) case is corrected but not reopened (status stays `done`).
+**For Soussia (D):** if your UI form calls `journal.correct_journal_line` directly, do the same 2 lines after it.
 
-### For Bilel (C) — you can call them now
-`from app.dossiers import journal` then, after the links: `journal.import_journal(db, case, doc, rows)` once per
-journal document, `journal.check_journal(db, case)`, and decide with `checks.counters(db, case).journal_open`:
-3/3 justified **and** `journal_open > 0` → reminder asking only for the corrected journal; quote the
-`journal_conflict` alert (`amount`, `debit`, `gap`, `cell`) from `checks.case_alerts`.
-**New optional param:** `checks.check_link(db, case, line_id, doc_id_or_None, reason, ambiguous_candidates=[ids])`
-— code keeps only candidates whose amount really equals the debit: 2+ → `review` naming all of them (nothing
-picked, `AMBIGUOUS_MATCH` expected "1" / observed "2"); exactly 1 → that invoice is checked normally.
-Test reader for the demo XLSX (same row format as the contract): `tests/dossiers/test_journal.py::xlsx_rows`.
+### 2. F10 — queue order + readable priority reason
+`checks.prioritize(summaries, today=None, client_replied=None)` (optional params only):
+- order: open cases by **due date** (overdue first), then **oldest**; closed (`done`) cases last.
+  ⚠ This replaces "waiting_validation first" (TASK-B) — the status is still in the reason.
+- no due date → sorted with a default deadline = **28th of the month after the period** (monthly declaration);
+  `CaseSummary.due_date` stays `None` (never invented), the reason says « — par défaut : déclaration du 28 ».
+  `checks.default_due(period)`. No model change needed.
+- `priority_reason`, e.g. « échéance le 10/12 (dans 5 j) · 2 écarts à traiter · 1 pièce manquante ·
+  réponse client reçue · attend votre validation · reçu le 05/12 18:31 ». « écarts » = bank conflicts + journal gaps;
+  « réponse client reçue » = the client uploaded after the last message sent to them.
+- `CaseSummary.created_at` / `updated_at` are now always UTC-aware (SQLite gave them back naive after a restart).
 
-### For D (Soussia) — data ready for the Banque / Journal / Pièce / Résultat columns
-Per bank line: the active journal line with `bank_line_id == line.id` (`amount_display`, `status`, `message`,
-`sheet`!`cell` for the proof panel). Journal lines with `bank_line_id = None` (no_debit / duplicate / review) need
-their own rows. Struck-through original = `active == False` line whose id is the new line's `replaces_id`.
-2nd counter « écarts du journal » = `case.counters.journal_open`. Correction form → the route above.
+### 3. README « recette » table — exact test names (all green, `python -m pytest -q`)
+| # | Proof | Tests |
+|---|---|---|
+| 1 | Double click / two sessions approve at once → one message | `tests/dossiers/test_workflow.py::test_two_parallel_approvals_give_exactly_one_message` (2 threads) · `tests/dossiers/test_flow.py::test_approve_twice_gives_one_message` (HTTP: 200 then 409) |
+| 2 | Stale decision (new document between display and click) → 409, no message | `tests/dossiers/test_flow.py::test_new_document_makes_proposal_stale` |
+| 3 | Reject → nothing in the client inbox, back to review | `tests/dossiers/test_flow.py::test_reject_has_no_effect` · `tests/dossiers/test_workflow.py::test_reject_goes_to_manual_review` |
+| 4 | Photo/PDF duplicate → paid total counted once | `tests/dossiers/test_checks.py::test_photo_then_pdf_is_a_duplicate_counted_once` · `tests/dossiers/test_checks.py::test_acceptance_totals_2026_tnd` (2 026,000 with the photo present) |
+| 5 | F8 restart: new connection on the same SQLite file → same statuses, decisions, proofs, totals | `tests/dossiers/test_recette.py::test_f8_restart_same_sqlite_file_gives_identical_case` (whole CaseView identical) · `tests/dossiers/test_workflow.py::test_full_lifecycle_and_restart` |
+| 6 | Export only after approval; CSV re-import 3 lines 2 026,000; XLSX `=` `+` `-` `@` neutralized | `tests/dossiers/test_export.py::test_no_export_before_approval_nor_after_rejection` · `::test_csv_is_reimportable_utf8_with_3_lines_and_totals` · `::test_download_accountant_only_csv_and_xlsx` (downloaded CSV re-imported) · `::test_xlsx_neutralizes_every_formula_prefix` · `::test_formula_injection_is_neutralized_in_csv_and_xlsx` |
+| 7 | Audit: journal / correction / decision events have actor + time + inputs, no raw sensitive text | `tests/dossiers/test_recette.py::test_audit_events_have_actor_time_inputs_and_no_raw_text` |
+| + | Journal correction → automatic re-analysis → 3/3, journal_open 0, original visible | `tests/dossiers/test_journal.py::test_api_correction_relaunches_analysis_3_of_3_and_closes_the_gap` |
+| + | F10: Sami / Leila independent, Leila gets 404 on Sami's case | `tests/dossiers/test_workflow.py::test_two_clients_cases_are_independent` · `::test_priority_due_date_then_age_closed_last` · `::test_priority_reason_reads_in_5_seconds` |
 
 ## For C (agent) — information, nothing to change on my side
 Recommended order after extraction, at the same `revision`:

@@ -61,9 +61,11 @@ def test_reject_has_no_effect(seeded, make_client, db):
                     headers={"X-CSRF-Token": ce})
     assert r.status_code == 200
     assert db.execute(select(func.count(Message.id))).scalar_one() == 0
+    assert sami.get("/api/inbox").json() == []                          # nothing reaches the client
+    assert expert.get(f"/api/cases/{case_id}").json()["case"]["status"] == "manual_review"   # back to review
 
 
-def test_new_document_makes_proposal_stale(seeded, make_client):
+def test_new_document_makes_proposal_stale(seeded, make_client, db):
     sami, expert = make_client(), make_client()
     cs, ce = login(sami, "sami"), login(expert, "expert")
     case_id = _case_with_pending_proposal(sami, cs)
@@ -74,6 +76,8 @@ def test_new_document_makes_proposal_stale(seeded, make_client):
     r = expert.post(f"/api/cases/{case_id}/proposals/{p['id']}/decision",
                     json={"action": "approve", "seen_content_hash": p["content_hash"]}, headers={"X-CSRF-Token": ce})
     assert r.status_code == 409
+    assert db.execute(select(func.count(Message.id))).scalar_one() == 0   # nothing sent
+    assert sami.get("/api/inbox").json() == []
 
 
 def test_edited_text_is_what_gets_sent(seeded, make_client):

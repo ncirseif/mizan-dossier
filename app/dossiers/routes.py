@@ -12,7 +12,7 @@ from app.core.audit import log_event
 from app.core.config import settings
 from app.core.contracts import CaseSummary, CaseView, DecisionIn, DecisionOut
 from app.core.db import get_db
-from app.core.models import Document, Event, Export, Role, User
+from app.core.models import CaseStatus, Document, Event, Export, Role, User
 from app.core.security import actor_of, csrf_protect, current_user, load_case_for, require_accountant
 from app.core.storage import UploadRejected, read_stored
 from app.dossiers import journal, service
@@ -99,12 +99,20 @@ def correct_field(case_id: int, field_id: int, value: str = Form(...), reason: s
 
 
 @router.post("/cases/{case_id}/journal/{line_id}/correction", dependencies=[Depends(csrf_protect)])
-def correct_journal_line(case_id: int, line_id: int, amount: str = Form(...), reason: str = Form(...),
-                         user: User = Depends(require_accountant), db: Session = Depends(get_db)):
+def correct_journal_line(case_id: int, line_id: int, background: BackgroundTasks, amount: str = Form(...),
+                         reason: str = Form(...), user: User = Depends(require_accountant),
+                         db: Session = Depends(get_db)):
+    """The correction makes a new revision (links are per revision): relaunch the analysis right away, like
+    /analyze, so the screen never falls to « 0 justifié » after a correction. A closed case is not reopened."""
     case = load_case_for(user, case_id, db)
     ln = journal.correct_journal_line(db, user, case, line_id, amount, reason)
+    status = case.status
+    if case.status != CaseStatus.DONE:
+        rev = service.mark_analyzing(db, user, case)
+        background.add_task(service.run_analysis_job, case.id, rev)
+        status = CaseStatus.ANALYZING
     return {"journal_line_id": ln.id, "replaces_id": ln.replaces_id, "amount": ln.raw_amount,
-            "revision": case.revision}
+            "revision": case.revision, "status": status}
 
 
 @router.get("/cases/{case_id}/messages")

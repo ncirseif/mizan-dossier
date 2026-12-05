@@ -98,3 +98,40 @@ def test_download_accountant_only_csv_and_xlsx(db, seeded, make_client):
     assert r.status_code == 200 and r.content[:2] == b"PK"
     assert expert.get(url + "?format=exe").status_code == 400
     assert sami.get(url).status_code in (403, 404)
+
+
+def test_no_export_before_approval_nor_after_rejection(db, seeded, make_client):
+    """Recette 6: an export file exists ONLY after the accountant approves the export proposal."""
+    from app.core.models import Export
+    sami, expert = seeded["users"]["sami"], seeded["users"]["expert"]
+    case = new_case(db, sami)
+    lines = add_bank(db, case, sami, BANK)
+    docs = [add_invoice(db, case, sami, **A101), add_invoice(db, case, sami, **A102),
+            add_invoice(db, case, sami, **A103_R)]
+    checks.classify_scope(db, case)
+    for line, doc in zip(lines[:3], docs):
+        checks.check_link(db, case, line.id, doc.id)
+    p = service.create_proposal(db, case, ProposalKind.EXPORT, "Export", "Export comptable", case.revision)
+    db.commit()
+    assert db.query(Export).count() == 0                               # proposed: nothing written
+    service.decide(db, expert, case, p.id, DecisionIn(action="reject", seen_content_hash=p.content_hash,
+                                                      reason="Pas encore"))
+    assert db.query(Export).count() == 0                               # rejected: still nothing
+    p2 = service.create_proposal(db, case, ProposalKind.EXPORT, "Export", "Export comptable", case.revision)
+    db.commit()
+    out = service.decide(db, expert, case, p2.id, DecisionIn(action="approve", seen_content_hash=p2.content_hash))
+    assert db.query(Export).count() == 1 and out.export_id is not None
+
+
+def test_xlsx_neutralizes_every_formula_prefix(db, seeded):
+    """Recette 6: cells starting with = + - @ are written as text, never as formulas."""
+    from openpyxl import load_workbook
+    for evil in ("=1+1", "+CMD|' /C calc'!A0", "-2+3", "@SUM(A1)"):
+        _, exp = _approved_export(db, seeded, {"supplier_name": evil})
+        with zipfile.ZipFile(export.xlsx_path(exp)) as z:
+            sheet = z.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        assert "<f>" not in sheet and "<f " not in sheet
+        ws = load_workbook(export.xlsx_path(exp)).active
+        supplier_col = [c.value for c in ws[1]].index("fournisseur") + 1
+        cell = ws.cell(row=2, column=supplier_col)
+        assert cell.data_type == "s" and cell.value == evil              # plain text cell, shown as typed

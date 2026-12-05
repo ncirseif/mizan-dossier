@@ -11,7 +11,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -378,7 +378,8 @@ def _summary(db: Session, case: Case) -> CaseSummary:
         id=case.id, client_id=case.client_id, client_name=case.client.name if case.client else "?",
         period=case.period, intent=case.intent, lang=case.lang, status=case.status,
         client_status=CaseStatus.CLIENT_VIEW.get(case.status, "received"), status_reason=case.status_reason,
-        revision=case.revision, due_date=case.due_date, created_at=case.created_at, updated_at=case.updated_at,
+        revision=case.revision, due_date=case.due_date, created_at=_aware(case.created_at),
+        updated_at=_aware(case.updated_at),   # always UTC-aware (SQLite returns naive after a restart)
         counters=checks.counters(db, case),
         llm_used=last_llm_used(db, case.id),
     )
@@ -407,7 +408,21 @@ def list_cases(db: Session, user: User) -> list[CaseSummary]:
     if user.role != Role.ACCOUNTANT:
         for sm in summaries:
             sm.llm_used = None   # internal: clients never see how the agent ran
-    return checks.prioritize(summaries)
+    return checks.prioritize(summaries, client_replied=_client_replied(db, [c.id for c in cases]))
+
+
+def _client_replied(db: Session, case_ids: list[int]) -> set[int]:
+    """Cases where the client uploaded a document after the last message the cabinet sent them."""
+    out: set[int] = set()
+    for cid in case_ids:
+        last_msg = db.execute(select(func.max(Message.created_at)).where(Message.case_id == cid)).scalar()
+        if last_msg is None:
+            continue
+        q = (select(Document.id).join(User, User.id == Document.uploaded_by)
+             .where(Document.case_id == cid, User.role == Role.CLIENT, Document.created_at > last_msg).limit(1))
+        if db.execute(q).first():
+            out.add(cid)
+    return out
 
 
 def build_case_view(db: Session, user: User, case: Case) -> CaseView:

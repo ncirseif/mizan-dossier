@@ -813,34 +813,64 @@ def totals(db: Session, case: Case) -> Totals:
 
 
 # ---- 8. Priority (F10) ----------------------------------------------------------------------------
-STATUS_GROUP = {"waiting_validation": 0, "manual_review": 1, "received": 2, "analyzing": 2,
-                "waiting_documents": 2, "done": 3}
+DEFAULT_DUE_DAY = 28   # monthly tax return: the 28th of the month after the period (used only when no due date)
+STATUS_TEXT = {"waiting_validation": "attend votre validation", "manual_review": "revue manuelle demandée",
+               "analyzing": "analyse en cours", "waiting_documents": "en attente du client", "done": "terminé"}
 
 
-def prioritize(summaries: list[CaseSummary], today: date | None = None) -> list[CaseSummary]:
-    """F10: waiting for the accountant's validation first, then due date (earliest, overdue first),
-    then oldest. Stable, and every rank comes with a readable reason."""
+def default_due(period: str | None) -> date | None:
+    """Deadline used for sorting when the case has none: the 28th of the month after the period."""
+    per = parse_period(period)
+    if per is None:
+        return None
+    y, m = per
+    return date(y + (m == 12), 1 if m == 12 else m + 1, DEFAULT_DUE_DAY)
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def prioritize(summaries: list[CaseSummary], today: date | None = None,
+               client_replied: set[int] | None = None) -> list[CaseSummary]:
+    """F10: open cases by due date (earliest first, overdue first), then oldest; closed cases last. Stable.
+    Every case gets a readable reason: « échéance le 10/12 (dans 5 j) · 1 écart à traiter · réponse client
+    reçue · attend votre validation · reçu le 05/12 18:31 ». `client_replied` = ids of cases where the client
+    sent documents after the last message (computed by service.list_cases)."""
     today = today or date.today()
+    replied = client_replied or set()
     far = date.max
 
     def created(s: CaseSummary) -> datetime:
         return s.created_at.replace(tzinfo=None)
 
-    ranked = sorted(summaries, key=lambda s: (STATUS_GROUP.get(s.status, 2), s.due_date or far, created(s), s.id))
+    def due(s: CaseSummary) -> date | None:
+        return s.due_date or default_due(s.period)
+
+    ranked = sorted(summaries, key=lambda s: (s.status == "done", due(s) or far, created(s), s.id))
     for i, s in enumerate(ranked, start=1):
         s.priority_rank = i
         parts = []
-        if s.status == "waiting_validation":
-            parts.append("attend votre validation")
-        elif s.status == "manual_review":
-            parts.append("revue manuelle demandée")
-        elif s.status == "done":
-            parts.append("terminé")
-        if s.due_date:
-            days = (s.due_date - today).days
+        d = due(s)
+        if d is not None and s.status != "done":
+            days = (d - today).days
             when = (f"en retard de {-days} j" if days < 0 else "aujourd'hui" if days == 0
                     else "demain" if days == 1 else f"dans {days} j")
-            parts.append(f"échéance {s.due_date:%d/%m/%Y} ({when})")
+            parts.append(f"échéance le {d:%d/%m} ({when})" + ("" if s.due_date else " — par défaut : déclaration du 28"))
+        elif s.status != "done":
+            parts.append("sans échéance")
+        c = s.counters
+        gaps = c.conflict + c.journal_open
+        if gaps:
+            parts.append(_plural(gaps, "écart à traiter", "écarts à traiter"))
+        if c.missing:
+            parts.append(_plural(c.missing, "pièce manquante", "pièces manquantes"))
+        if c.review:
+            parts.append(f"{c.review} à vérifier")
+        if s.id in replied and s.status != "done":
+            parts.append("réponse client reçue")
+        if s.status in STATUS_TEXT:
+            parts.append(STATUS_TEXT[s.status])
         age = (today - created(s).date()).days
         parts.append(f"reçu le {s.created_at:%d/%m %H:%M}" + (f" (il y a {age} j)" if age > 0 else ""))
         s.priority_reason = " · ".join(parts)
