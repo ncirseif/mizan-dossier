@@ -570,13 +570,17 @@ def find_candidates(db: Session, case: Case, bank_line_id: int) -> list[dict]:
     return out
 
 
-def check_link(db: Session, case: Case, bank_line_id: int, document_id: int | None, reason: str = "") -> Link:
+def check_link(db: Session, case: Case, bank_line_id: int, document_id: int | None, reason: str = "",
+               ambiguous_candidates: list[int] | None = None) -> Link:
     """Record the matching decision for one bank line at the current revision.
     The AGENT proposes the candidate document; this function decides the status with plain code:
       - no document                                             -> missing
       - amount to pay unreadable / ambiguous / doubtful document -> review
       - net à payer ≠ débit, or invoice arithmetic wrong         -> conflict (exact gap; the document IS linked)
       - otherwise                                               -> justified (warnings kept in the reason)
+    `ambiguous_candidates` (optional): the agent says it cannot choose between these invoices. Plain code keeps
+    only those whose amount really equals the debit: 2 or more -> review naming them all (nothing is picked);
+    exactly 1 and no document chosen -> that one is checked normally; otherwise the list is ignored.
     """
     bl = db.get(BankLine, bank_line_id)
     if bl is None or bl.case_id != case.id:
@@ -586,6 +590,23 @@ def check_link(db: Session, case: Case, bank_line_id: int, document_id: int | No
     db.execute(delete(CheckResult).where(CheckResult.case_id == case.id, CheckResult.bank_line_id == bank_line_id,
                                          CheckResult.revision == case.revision))
     prefix = (reason.strip()[:200] + " — ") if reason and reason.strip() else ""
+    if ambiguous_candidates:
+        matching = {c["document_id"]: c for c in find_candidates(db, case, bank_line_id)}
+        ids = sorted({i for i in list(ambiguous_candidates) + ([document_id] if document_id else [])
+                      if i in matching})
+        if len(ids) >= 2:
+            names = ", ".join(f"{matching[i]['name']} (document {i})" for i in ids)
+            msg = (f"Ambigu : {len(ids)} pièces au même montant {format_tnd(bl.amount_millimes)} : {names}"
+                   " : choix humain requis")
+            _add(db, case, "AMBIGUOUS_MATCH", False, msg, bank_line_id=bank_line_id, expected="1",
+                 observed=str(len(ids)))
+            link = Link(case_id=case.id, bank_line_id=bank_line_id, document_id=None, status=LinkStatus.REVIEW,
+                        reason=(prefix + msg)[:500], revision=case.revision)
+            db.add(link)
+            db.flush()
+            return link
+        if len(ids) == 1 and document_id is None:
+            document_id = ids[0]
     if document_id is None:
         link = Link(case_id=case.id, bank_line_id=bank_line_id, document_id=None, status=LinkStatus.MISSING,
                     reason=(prefix + f"Aucune pièce pour le débit du {_fmt_date(bl.op_date)} « {bl.label} » "
@@ -753,6 +774,8 @@ def case_alerts(db: Session, case: Case) -> list[dict]:
     for d in db.execute(select(Document).where(Document.case_id == case.id,
                                                Document.status.in_([DocStatus.UNREADABLE, DocStatus.REJECTED]))).scalars():
         alerts.append({"type": "unreadable", "document_id": d.id, "name": d.original_name, "reason": d.status_reason})
+    from app.dossiers.journal import journal_alerts  # local: journal imports checks
+    alerts.extend(journal_alerts(db, case))
     return alerts
 
 
@@ -768,6 +791,9 @@ def counters(db: Session, case: Case) -> Counters:
     docs = list(db.execute(select(Document.status).where(Document.case_id == case.id)).scalars())
     c.documents_received = len(docs)
     c.documents_active = sum(1 for s in docs if s == DocStatus.ACTIVE)
+    # journal kept SEPARATE: it never changes the "paiement justifié" counters above
+    from app.dossiers.journal import journal_counts  # local: journal imports checks
+    c.journal_lines, c.journal_open = journal_counts(db, case)
     return c
 
 

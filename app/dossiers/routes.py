@@ -15,7 +15,7 @@ from app.core.db import get_db
 from app.core.models import Document, Event, Export, Role, User
 from app.core.security import actor_of, csrf_protect, current_user, load_case_for, require_accountant
 from app.core.storage import UploadRejected, read_stored
-from app.dossiers import service
+from app.dossiers import journal, service
 
 router = APIRouter(prefix="/api")
 
@@ -96,6 +96,15 @@ def correct_field(case_id: int, field_id: int, value: str = Form(...), reason: s
     case = load_case_for(user, case_id, db)
     f = service.correct_field(db, user, case, field_id, value, reason)
     return {"field_id": f.id, "revision": case.revision}
+
+
+@router.post("/cases/{case_id}/journal/{line_id}/correction", dependencies=[Depends(csrf_protect)])
+def correct_journal_line(case_id: int, line_id: int, amount: str = Form(...), reason: str = Form(...),
+                         user: User = Depends(require_accountant), db: Session = Depends(get_db)):
+    case = load_case_for(user, case_id, db)
+    ln = journal.correct_journal_line(db, user, case, line_id, amount, reason)
+    return {"journal_line_id": ln.id, "replaces_id": ln.replaces_id, "amount": ln.raw_amount,
+            "revision": case.revision}
 
 
 @router.get("/cases/{case_id}/messages")

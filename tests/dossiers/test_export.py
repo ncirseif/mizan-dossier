@@ -91,6 +91,9 @@ def test_download_accountant_only_csv_and_xlsx(db, seeded, make_client):
     url = f"/api/cases/{case.id}/exports/{exp.id}"
     r = expert.get(url)
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+    # F11: the file the accountant downloads re-imports as is: 3 lines, total 2 026,000 TND (parse_tnd, no float)
+    rows = list(csv.DictReader(io.StringIO(r.content.decode("utf-8-sig"), newline=""), delimiter=";"))
+    assert len(rows) == 3 and sum(parse_tnd(x["net_a_payer"]) for x in rows) == 2_026_000
     r = expert.get(url + "?format=xlsx")
     assert r.status_code == 200 and r.content[:2] == b"PK"
     assert expert.get(url + "?format=exe").status_code == 400

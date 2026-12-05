@@ -3,22 +3,52 @@
 All v0 requests (mizan.js approve bug, recover at startup, CONTRACT.md) are merged in mizan-v1 — thanks.
 **Nothing new to change outside my folders in this zip.**
 
-## What changed in B's zip since mizan-v1 (for D and Saif)
-1. **`CaseSummary.llm_used` is filled** (D's request) in `service._summary`, from the last `analysis.finished`
-   audit event (`AnalysisOutcome.llm_used`): `True` / `False` (stub or fallback ran → « IA indisponible ») /
-   `None` (never analysed). Hidden from clients (`None` in their views), like `status_reason`.
-   New helper: `service.last_llm_used(db, case_id) -> bool | None`.
-2. **Every control now has `expected` AND `observed`** (D's request, for the red equation). Values added:
-   | code | expected | observed |
-   |---|---|---|
-   | POSSIBLE_DUPLICATE | `1 exemplaire` | `aussi document <id>` |
-   | DOCUMENT_NOT_RETAINED | `active` | document status |
-   | AMBIGUOUS_MATCH | `1` | number of candidate invoices |
-   | DOCUMENT_ALREADY_USED | `1 débit` | `déjà ligne n° <row>` |
-   | CURRENCY_MATCH | invoice currency | bank line currency |
-   | PAYMENT_BEFORE_INVOICE | `≥ <invoice date>` | payment date |
-   (`FIELD_MISSING` keeps `expected` = field name, `observed` = `—`.)
-   Test: `tests/dossiers/test_checks.py::test_every_control_has_expected_and_observed`.
+## v1.3 → this zip: Excel journal (CONTRACT §6) — done
+New file `app/dossiers/journal.py` (signatures exactly as in the contract):
+- `import_journal(db, case, document, rows, actor="agent") -> list[JournalLine]` — idempotent per document
+  (C may call it again: returns the existing lines). A newer journal file (higher document id) deactivates every
+  older active line, corrections included, and sets `replaces_id` (same supplier + date, else same row). An older
+  file imported after a newer one is stored inactive. Amount: `amount_millimes`, else `parse_tnd(raw_amount)`,
+  unreadable → `None` → status `review`.
+- `check_journal(db, case) -> list[dict]` — one `CheckResult JOURNAL_MATCHES_DEBIT` per active line (expected =
+  debit, observed = journal), idempotent per revision. Each dict: `journal_line_id, status, bank_line_id, sheet,
+  cell, supplier, reference, date, amount, debit, gap, expected, observed, message`.
+  Rule (plain code): duplicate (same date+supplier+amount) first → `duplicate`; then same amount ±1 millime and
+  date ±7 days → `ok` (debit whose label names the supplier wins; each debit used once); then same supplier
+  (label) ±7 days, other amount → `conflict` with the exact gap; nothing → `no_debit`; tie → `review`.
+- `correct_journal_line(db, user, case, line_id, amount_text, reason) -> JournalLine` — 403 non-accountant,
+  400 no reason / bad amount, 404 other case, 409 line already replaced or analysis running. New active row
+  (`document_id=None`, `replaces_id`, `corrected_by="user:<id>"`), revision +1 (proposals stale), status →
+  `received`, audit `journal.corrected`.
+- Route `POST /api/cases/{id}/journal/{line_id}/correction` — **form fields `amount`, `reason`** + csrf
+  (`csrf_token` field or `X-CSRF-Token` header), `require_accountant` + `load_case_for`.
+- `Counters.journal_lines` / `journal_open`, `case_alerts` items `{"type": "journal_conflict", "status": ...}`
+  (conflict / duplicate / review), `CaseView.journal_lines` for the accountant only (originals included, inactive,
+  with message « Remplacée par une correction du cabinet » / « … un journal plus récent »). Client: `[]`.
+- Also exported (pure, no writes): `evaluate_journal(db, case)`, `journal_counts(db, case)`, `journal_alerts`.
+- **The "paiement justifié" counters never change because of the journal**: tested 3/3 + `journal_open == 1`.
+
+### For Saif — `docs/CONTRACT.md` §6 + `app/core/contracts.py` comment (2 small edits)
+1. `Counters.journal_open` comment says « entry without debit » is open. Per the brief, `no_debit` (unpaid invoice)
+   is **informative only** and NOT counted in `journal_open` (otherwise an unpaid invoice would force a reminder
+   asking for a corrected journal). Change the comment to: `# open journal issues: conflict, duplicate, review`.
+2. §6 B rows: add « route body = form `amount`, `reason` » and `check_link(..., ambiguous_candidates=None)` (below).
+
+### For Bilel (C) — you can call them now
+`from app.dossiers import journal` then, after the links: `journal.import_journal(db, case, doc, rows)` once per
+journal document, `journal.check_journal(db, case)`, and decide with `checks.counters(db, case).journal_open`:
+3/3 justified **and** `journal_open > 0` → reminder asking only for the corrected journal; quote the
+`journal_conflict` alert (`amount`, `debit`, `gap`, `cell`) from `checks.case_alerts`.
+**New optional param:** `checks.check_link(db, case, line_id, doc_id_or_None, reason, ambiguous_candidates=[ids])`
+— code keeps only candidates whose amount really equals the debit: 2+ → `review` naming all of them (nothing
+picked, `AMBIGUOUS_MATCH` expected "1" / observed "2"); exactly 1 → that invoice is checked normally.
+Test reader for the demo XLSX (same row format as the contract): `tests/dossiers/test_journal.py::xlsx_rows`.
+
+### For D (Soussia) — data ready for the Banque / Journal / Pièce / Résultat columns
+Per bank line: the active journal line with `bank_line_id == line.id` (`amount_display`, `status`, `message`,
+`sheet`!`cell` for the proof panel). Journal lines with `bank_line_id = None` (no_debit / duplicate / review) need
+their own rows. Struck-through original = `active == False` line whose id is the new line's `replaces_id`.
+2nd counter « écarts du journal » = `case.counters.journal_open`. Correction form → the route above.
 
 ## For C (agent) — information, nothing to change on my side
 Recommended order after extraction, at the same `revision`:

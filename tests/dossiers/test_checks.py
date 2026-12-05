@@ -344,3 +344,25 @@ def test_every_control_has_expected_and_observed(db, seeded):
             "AMBIGUOUS_MATCH", "DOCUMENT_NOT_RETAINED", "CURRENCY_MATCH", "PAYABLE_EQUALS_DEBIT"} <= codes
     empty = [(r.code, r.expected, r.observed) for r in rows if not r.expected or not r.observed]
     assert empty == []
+
+
+def test_agent_can_declare_ambiguity_and_code_verifies_it(db, seeded):
+    u, case = _setup(db, seeded)
+    (line,) = add_bank(db, case, u, [("16/11/2026", "VIR MED", "449,000")])
+    m1 = add_invoice(db, case, u, **invoice_fields("M-1", "Med Transport Démo", "9990301/E/A/M/000",
+                                                   "15/11/2026", "376,471", "71,529", "448,000"))
+    m2 = add_invoice(db, case, u, **invoice_fields("M-2", "Medina Bureau Démo", "9990302/F/A/M/000",
+                                                   "15/11/2026", "376,471", "71,529", "448,000"))
+    other = add_invoice(db, case, u, **A101)                         # wrong amount: never a real candidate
+    link = checks.check_link(db, case, line.id, None, "deux factures possibles",
+                             ambiguous_candidates=[m1.id, m2.id, other.id])
+    assert link.status == LinkStatus.REVIEW and link.document_id is None
+    assert f"document {m1.id}" in link.reason and f"document {m2.id}" in link.reason
+    assert f"document {other.id}" not in link.reason
+    amb = db.execute(select(CheckResult).where(CheckResult.code == "AMBIGUOUS_MATCH",
+                                               CheckResult.bank_line_id == line.id)).scalar_one()
+    assert (amb.expected, amb.observed) == ("1", "2")
+    assert checks.counters(db, case).review == 1
+    # a "candidate" list with a single real match is not an ambiguity: that invoice is checked normally
+    link = checks.check_link(db, case, line.id, None, ambiguous_candidates=[m1.id, other.id])
+    assert link.document_id == m1.id

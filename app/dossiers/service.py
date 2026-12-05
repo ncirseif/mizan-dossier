@@ -26,6 +26,7 @@ from app.core.contracts import (
     DecisionOut,
     DocumentOut,
     FieldOut,
+    JournalLineOut,
     LinkOut,
     MessageOut,
     ProposalOut,
@@ -45,6 +46,7 @@ from app.core.models import (
     DocStatus,
     Event,
     ExtractedField,
+    JournalLine,
     Link,
     Message,
     Proposal,
@@ -452,7 +454,33 @@ def build_case_view(db: Session, user: User, case: Case) -> CaseView:
         for p in db.execute(select(Proposal).where(Proposal.case_id == case.id).order_by(Proposal.id.desc())).scalars()
     ]
     view.totals = checks.totals(db, case)
+    view.journal_lines = _journal_out(db, case)
     return view
+
+
+def _journal_out(db: Session, case: Case) -> list[JournalLineOut]:
+    """Accountant only: every journal line, originals included (inactive, struck through by the UI), with the
+    comparison result on the active ones."""
+    from app.dossiers.journal import evaluate_journal
+    res = {r.line.id: r for r in evaluate_journal(db, case)}
+    newer = {ln.replaces_id: ln for ln in db.execute(select(JournalLine).where(
+        JournalLine.case_id == case.id, JournalLine.replaces_id.is_not(None))).scalars()}
+    out = []
+    for ln in db.execute(select(JournalLine).where(JournalLine.case_id == case.id)
+                         .order_by(JournalLine.row_index, JournalLine.id)).scalars():
+        o = JournalLineOut.model_validate(ln, from_attributes=True)
+        o.amount_display = format_tnd(ln.amount_millimes) if ln.amount_millimes is not None else None
+        r = res.get(ln.id)
+        if r is not None:
+            o.status, o.message = r.status, r.message
+            o.bank_line_id = r.bank_line.id if r.bank_line else None
+        elif not ln.active:
+            n = newer.get(ln.id)
+            o.message = ("Remplacée par une correction du cabinet" if n is not None and n.document_id is None
+                         else "Remplacée par un journal plus récent" if n is not None
+                         else "Remplacée (journal plus récent)")
+        out.append(o)
+    return out
 
 
 def client_messages(db: Session, user: User) -> list[Message]:
