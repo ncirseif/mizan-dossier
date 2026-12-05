@@ -8,7 +8,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from app.core.contracts import BankLineOut, CaseView, CheckOut, DocumentOut, FieldOut, LinkOut, ProposalOut
+from app.core.contracts import (BankLineOut, CaseView, CheckOut, DocumentOut, FieldOut, JournalLineOut, LinkOut,
+                                ProposalOut)
 from app.core.models import DocStatus
 
 FIELD_ORDER = ["supplier_name", "invoice_number", "invoice_date", "matricule_fiscal", "currency", "total_ht",
@@ -19,6 +20,8 @@ VERSION_FIELDS = ["invoice_number", "invoice_date", "total_ht", "vat_amount", "t
                   "amount_payable"]
 # Severity order for the table: problems first, justified last
 STATUS_ORDER = {"conflict": 0, "missing": 1, "review": 2, None: 3, "justified": 4}
+# Journal (Excel) line statuses decided by B (app.dossiers.journal.check_journal); "ok" / "no_debit" are not problems
+JOURNAL_PROBLEMS = {"conflict", "duplicate", "review"}
 
 
 @dataclass
@@ -26,6 +29,11 @@ class Row:
     line: BankLineOut
     link: LinkOut | None
     doc: DocumentOut | None
+    journal: list[JournalLineOut] = field(default_factory=list)   # active journal lines compared with this debit
+
+    @property
+    def journal_problem(self) -> bool:
+        return any(j.status in JOURNAL_PROBLEMS for j in self.journal)
 
 
 @dataclass
@@ -75,6 +83,10 @@ class Review:
     history: list[ProposalOut]
     is_stub: bool = False
     docs: dict[int, DocumentOut] = field(default_factory=dict)
+    live: list[Step] = field(default_factory=list)
+    journal_unmatched: list[JournalLineOut] = field(default_factory=list)  # active lines not compared to a debit
+    selected_journal: JournalLineOut | None = None
+    journal_history: list[JournalLineOut] = field(default_factory=list)    # older versions of selected_journal   # steps of the analysis running now (shown as they arrive)
 
 
 def _fields_by_doc(view: CaseView) -> dict[int, dict[str, FieldOut]]:
@@ -145,29 +157,53 @@ def _target(inp: dict, docs: dict[int, DocumentOut], lines: dict[int, BankLineOu
                      f"{line.amount_display}".strip())
     if doc:
         parts.append(f"« {doc.original_name} »")
-    for k in ("intent", "period"):
+    for k in ("period",):  # the intent is already in words in the observation
         if isinstance(inp.get(k), str) and inp[k]:
             parts.append(inp[k])
     return " → ".join(parts)
 
 
-def build_review(view: CaseView, line_id: int | None, doc_id: int | None) -> Review:
+def _journal_history(line: JournalLineOut, by_id: dict[int, JournalLineOut]) -> list[JournalLineOut]:
+    """Older versions of a journal line (replaces_id chain), newest first: originals stay visible, struck through."""
+    out, seen, cur = [], {line.id}, line
+    while cur.replaces_id and cur.replaces_id in by_id and cur.replaces_id not in seen:
+        cur = by_id[cur.replaces_id]
+        seen.add(cur.id)
+        out.append(cur)
+    return out
+
+
+def build_review(view: CaseView, line_id: int | None, doc_id: int | None,
+                 journal_id: int | None = None) -> Review:
     docs = {d.id: d for d in view.documents}
     lines = {b.id: b for b in view.bank_lines}
     fbd = _fields_by_doc(view)
     link_by_line = {lk.bank_line_id: lk for lk in view.links}
     link_by_doc = {lk.document_id: lk for lk in view.links if lk.document_id}
 
+    journal_by_id = {j.id: j for j in view.journal_lines}
+    active_journal = sorted((j for j in view.journal_lines if j.active), key=lambda j: (j.sheet or "", j.row_index))
     rows, out_of_scope = [], []
     for b in view.bank_lines:
         lk = link_by_line.get(b.id)
-        row = Row(b, lk, docs.get(lk.document_id) if lk and lk.document_id else None)
+        row = Row(b, lk, docs.get(lk.document_id) if lk and lk.document_id else None,
+                  [j for j in active_journal if j.bank_line_id == b.id])
         (rows if b.in_scope else out_of_scope).append(row)
-    rows.sort(key=lambda r: (STATUS_ORDER.get(r.link.status if r.link else None, 3), r.line.row_index))
+    # problems first; at equal status a journal gap comes first (3/3 justified can still hide an Excel gap)
+    rows.sort(key=lambda r: (STATUS_ORDER.get(r.link.status if r.link else None, 3), not r.journal_problem,
+                             r.line.row_index))
+    shown = {j.id for r in rows + out_of_scope for j in r.journal}
+    journal_unmatched = [j for j in active_journal if j.id not in shown]
 
+    selected_journal = journal_by_id.get(journal_id) if journal_id else None
+    if selected_journal and line_id is None and selected_journal.bank_line_id:
+        line_id = selected_journal.bank_line_id
     selected_row = next((r for r in rows + out_of_scope if r.line.id == line_id), None) if line_id else None
-    if selected_row is None and doc_id is None and rows:
+    if selected_row is None and doc_id is None and journal_id is None and rows:
         selected_row = rows[0]  # open on the most serious problem: what the jury should see first
+    if selected_journal is None and journal_id is None and selected_row and selected_row.journal:
+        selected_journal = next((j for j in selected_row.journal if j.status in JOURNAL_PROBLEMS),
+                                selected_row.journal[0])
     selected_doc = docs.get(doc_id) if doc_id else (selected_row.doc if selected_row else None)
     if doc_id and selected_row is None:
         selected_row = next((r for r in rows if r.doc and r.doc.id == doc_id), None)
@@ -202,7 +238,10 @@ def build_review(view: CaseView, line_id: int | None, doc_id: int | None) -> Rev
                   fields=fields, calcs=calcs, other_checks=other,
                   versions=_versions(view, docs, fbd, link_by_doc),
                   steps_by_rev=sorted(steps.items(), reverse=True), pending=pending, stale=stale[:1],
-                  history=history, is_stub=is_stub, docs=docs)
+                  history=history, is_stub=is_stub, docs=docs,
+                  live=steps.get(view.case.revision, []) if view.case.status == "analyzing" else [],
+                  journal_unmatched=journal_unmatched, selected_journal=selected_journal,
+                  journal_history=_journal_history(selected_journal, journal_by_id) if selected_journal else [])
 
 
 def client_doc_state(d: DocumentOut) -> str:

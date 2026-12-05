@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% block title %}{{ t('case_no', lang, id=view.case.id) }}{% endblock %}
 {% block autorefresh %}{{ '1' if view.case.status == 'analyzing' else '0' }}{% endblock %}
+{% macro j_badge(status) -%}
+  <span class="badge jb-{{ status or 'none' }}">{{ t('js_' ~ (status or 'none'), lang) }}</span>
+{%- endmacro %}
 {% macro lk_badge(status) -%}
   <span class="badge b-{{ status }}">{{ t('lk_' ~ status, lang) }}</span>
 {%- endmacro %}
@@ -22,6 +25,12 @@
       <span role="listitem" class="kpi {{ 'kpi-bad' if k.conflict else 'kpi-zero' }}"><b class="num">{{ k.conflict }}</b> ≠ {{ t('lk_conflict', lang) }}</span>
       <span role="listitem" class="kpi {{ 'kpi-warn' if k.review else 'kpi-zero' }}"><b class="num">{{ k.review }}</b> ? {{ t('lk_review', lang) }}</span>
     </div>
+    <p class="jcount {{ 'jcount-bad' if k.journal_open else ('jcount-ok' if k.journal_lines else 'jcount-none') }}">
+      {%- if k.journal_lines %}
+      <span aria-hidden="true">▦</span> <b class="num">{{ k.journal_open }}</b>
+      <span>{{ t('journal_open_1' if k.journal_open <= 1 else 'journal_open_n', lang) }}</span>
+      <span class="small">· {{ t('journal_lines_read', lang, n=k.journal_lines) }}</span>
+      {%- else %}<span aria-hidden="true">▦</span> <span>{{ t('journal_none', lang) }}</span>{% endif %}</p>
   </div>
   <div class="hero-side">
     <p><span class="badge b-{{ c.status }}">{{ t('st_' ~ c.status, lang) }}</span></p>
@@ -30,11 +39,22 @@
       · <span class="num">{{ k.documents_received }}</span> {{ t('docs_received', lang) }}</p>
   </div>
   <p class="request"><span class="muted">{{ t('request', lang) }} :</span> « {{ view.request_text }} »
-    {% if c.intent %}<span class="muted">→ {{ t('intent', lang) }}</span> <strong>{{ c.intent }}</strong>{% endif %}</p>
+    {% if c.intent %}<span class="muted">→ {{ t('intent', lang) }}</span> <strong>{{ intent_label(c.intent, lang) }}</strong>{% endif %}</p>
 
   {% if c.status == 'analyzing' %}
     <div class="state state-info" role="status"><span class="spinner" aria-hidden="true"></span>
-      <div><strong>{{ t('analyzing_title', lang) }}</strong><br>{{ t('analyzing_text', lang) }}</div></div>
+      <div class="live"><strong>{{ t('analyzing_title', lang) }}</strong><br>{{ t('analyzing_text', lang) }}
+        {%- if r.live %}
+        <ol class="live-trace" aria-label="{{ t('trace', lang) }}">
+          {%- for s in r.live[-7:] %}
+          <li class="{{ 'last' if loop.last }}"><span class="tick" aria-hidden="true">✓</span>
+            <span><strong>{{ tool_label(s.tool, lang) }}</strong>{% if s.target %} <span class="target" dir="auto">{{ s.target }}</span>{% endif %}
+            {%- if s.observation %}<br><span class="small" dir="auto">{{ s.observation }}</span>{% endif %}</span>
+            <span class="small muted num">{{ s.time }}</span></li>
+          {%- endfor %}
+          <li class="next"><span class="spinner spinner-sm" aria-hidden="true"></span> <span>{{ t('live_next', lang) }}</span></li>
+        </ol>
+        {%- endif %}</div></div>
   {% elif c.llm_used == false %}
     <div class="state state-bad" role="alert"><span class="state-icon" aria-hidden="true">⚠</span>
       <div><strong>{{ t('ai_down_title', lang) }}</strong>{% if c.status_reason %} — {{ c.status_reason }}{% endif %}<br>{{ t('ai_down_text', lang) }}</div></div>
@@ -60,11 +80,12 @@
   <div class="stack">
     <!-- ===== Bank | Document | Result ===== -->
     <section class="card" aria-labelledby="t-bank">
-      <h2 id="t-bank">{{ t('bank', lang) }} → {{ t('document', lang) }} → {{ t('result', lang) }}</h2>
+      <h2 id="t-bank">{{ t('bank', lang) }} · {{ t('journal', lang) }} · {{ t('document', lang) }} · {{ t('result', lang) }}</h2>
       <div class="table-wrap">
       <table class="match">
         <thead><tr><th scope="col">{{ t('date', lang) }}</th><th scope="col">{{ t('label', lang) }}</th>
-          <th scope="col" class="amount">{{ t('debit', lang) }} (TND)</th><th scope="col">{{ t('document', lang) }}</th>
+          <th scope="col" class="amount">{{ t('debit', lang) }} (TND)</th><th scope="col">{{ t('journal', lang) }}</th>
+          <th scope="col">{{ t('document', lang) }}</th>
           <th scope="col">{{ t('result', lang) }}</th></tr></thead>
         <tbody>
         {% for row in r.rows %}{% set b = row.line %}{% set lk = row.link %}
@@ -73,18 +94,33 @@
             <td class="num">{{ b.op_date.strftime('%d/%m') if b.op_date else '—' }}</td>
             <td><a class="row-anchor mono" href="?line={{ b.id }}#proof">{{ b.label }}</a></td>
             <td class="amount">{{ b.amount_display }}</td>
+            <td class="jcell">{% for j in row.journal %}<a class="jlink {{ 'current' if r.selected_journal and j.id == r.selected_journal.id }}" href="?journal={{ j.id }}#proof"><span class="amount num">{{ j.amount_display or j.raw_amount or '?' }}</span> {{ j_badge(j.status) }}</a>
+              {% else %}<span class="muted">—</span>{% endfor %}</td>
             <td>{% if row.doc %}<span class="docname">{{ row.doc.original_name|e|replace('_', '_<wbr>'|safe) }}</span>{% elif lk %}<span class="muted">— {{ t('no_doc', lang) }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
             <td>{% if lk %}{{ lk_badge(lk.status) }}<div class="small reason" title="{{ lk.reason }}">{{ lk.reason }}</div>
                 {% else %}<span class="muted small">{{ t('not_analyzed', lang) }}</span>{% endif %}</td>
           </tr>
-        {% else %}<tr><td colspan="5" class="empty">{{ t('empty_case', lang) }}</td></tr>{% endfor %}
+        {% else %}<tr><td colspan="6" class="empty">{{ t('empty_case', lang) }}</td></tr>{% endfor %}
         </tbody>
+        {% if r.journal_unmatched %}
+        <tbody class="oos">
+          <tr><th colspan="6" scope="rowgroup">{{ t('journal_unmatched', lang) }}</th></tr>
+          {% for j in r.journal_unmatched %}
+          <tr class="{{ 'selected' if r.selected_journal and j.id == r.selected_journal.id }}">
+            <td class="num">{{ j.op_date.strftime('%d/%m') if j.op_date else '—' }}</td>
+            <td dir="auto">{{ j.supplier }}{% if j.reference %} <span class="small muted">{{ j.reference }}</span>{% endif %}</td>
+            <td class="amount muted">—</td>
+            <td class="jcell"><a class="jlink" href="?journal={{ j.id }}#proof"><span class="amount num">{{ j.amount_display or j.raw_amount or '?' }}</span> {{ j_badge(j.status) }}</a></td>
+            <td colspan="2" class="small" dir="auto">{{ j.message or '' }}</td></tr>
+          {% endfor %}
+        </tbody>
+        {% endif %}
         {% if r.out_of_scope %}
         <tbody class="oos">
-          <tr><th colspan="5" scope="rowgroup">{{ t('out_of_scope', lang) }}</th></tr>
+          <tr><th colspan="6" scope="rowgroup">{{ t('out_of_scope', lang) }}</th></tr>
           {% for row in r.out_of_scope %}{% set b = row.line %}
           <tr><td class="num">{{ b.op_date.strftime('%d/%m') if b.op_date else '—' }}</td><td class="mono">{{ b.label }}</td>
-            <td class="amount">{{ b.amount_display }}</td><td colspan="2" class="small muted">⊘ {{ b.scope_reason or '' }}</td></tr>
+            <td class="amount">{{ b.amount_display }}</td><td colspan="3" class="small muted">⊘ {{ b.scope_reason or '' }}</td></tr>
           {% endfor %}
         </tbody>
         {% endif %}
@@ -208,6 +244,45 @@
           <span class="mono">{{ sel.line.label }}</span> <strong class="num">{{ sel.line.amount_display }} TND</strong>
           {% if sel.link %}{{ lk_badge(sel.link.status) }}{% endif %}</p>
       {% endif %}
+      {% set j = r.selected_journal %}
+      {% if j %}
+      <div class="jproof {{ 'jproof-bad' if j.status in ('conflict', 'duplicate', 'review') }}" id="journal-proof">
+        <h3>▦ {{ t('journal_proof', lang) }} {{ j_badge(j.status) }}</h3>
+        <p class="jloc"><strong dir="auto">{{ j.sheet or '?' }}</strong> · {{ t('cell', lang) }} <strong class="mono" dir="ltr">{{ j.cell or '?' }}</strong>
+          <span class="small muted">({{ t('row', lang) }} <span class="num">{{ j.row_index }}</span>)</span></p>
+        <dl class="fields">
+          <div class="field"><dt>{{ t('value_read', lang) }}</dt>
+            <dd><span class="proof mono" dir="ltr">« {{ j.raw_amount if j.raw_amount is not none else '—' }} »</span>
+              → <strong class="amount num">{{ j.amount_display or t('q_unreadable', lang) }}</strong> <span class="small">{{ j.currency }}</span></dd></div>
+          <div class="field"><dt>{{ t('f_supplier_name', lang) }}</dt><dd dir="auto">{{ j.supplier or '—' }}{% if j.reference %} · <span class="mono">{{ j.reference }}</span>{% endif %}</dd></div>
+          {% if j.op_date %}<div class="field"><dt>{{ t('date', lang) }}</dt><dd class="num">{{ j.op_date.strftime('%d/%m/%Y') }}</dd></div>{% endif %}
+        </dl>
+        {% if j.message %}<p class="{{ 'jmsg-bad' if j.status in ('conflict', 'duplicate', 'review') else 'small' }}" dir="auto">{{ j.message }}</p>{% endif %}
+        {% if j.corrected_by %}<p class="small"><span class="badge b-info">✎ {{ t('src_manual', lang) }}</span> {{ j.corrected_by }} — « <span dir="auto">{{ j.correction_reason or '' }}</span> »</p>{% endif %}
+        {% if r.journal_history %}
+        <ul class="jhistory" aria-label="{{ t('journal_history', lang) }}">
+          {% for old in r.journal_history %}
+          <li><s class="amount num">{{ old.amount_display or old.raw_amount or '?' }}</s>
+            <span class="small muted">{{ old.sheet or '' }} · <span dir="ltr">{{ old.cell or '' }}</span> — {{ t('journal_replaced', lang) }}</span></li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        {% if j.active %}
+        <details class="correct jcorrect" {{ 'open' if j.status == 'conflict' }}>
+          <summary>✎ {{ t('journal_correct', lang) }}</summary>
+          <form method="post" action="/cabinet/cases/{{ c.id }}/journal/{{ j.id }}/correction">
+            <input type="hidden" name="csrf_token" value="{{ csrf }}">
+            <label for="ja{{ j.id }}">{{ t('new_amount', lang) }} (TND)</label>
+            <input id="ja{{ j.id }}" type="text" name="amount" inputmode="decimal" required dir="ltr" autocomplete="off">
+            <label for="jr{{ j.id }}">{{ t('correct_reason', lang) }}</label>
+            <input id="jr{{ j.id }}" type="text" name="reason" required minlength="3" autocomplete="off">
+            <p class="small muted">{{ t('journal_correct_note', lang) }}</p>
+            <div class="actions"><button class="btn" type="submit">{{ t('journal_correct', lang) }}</button></div>
+          </form>
+        </details>
+        {% else %}<p class="small muted">{{ t('journal_inactive', lang) }}</p>{% endif %}
+      </div>
+      {% endif %}
       {% set d = r.selected_doc %}
       {% if d %}
         <p class="small"><strong>{{ d.original_name }}</strong>
@@ -271,7 +346,7 @@
         <p class="state state-bad">∅ {{ t('no_doc_for_line', lang) }}</p>
       {% elif sel %}
         <p class="empty">{{ t('line_not_analyzed', lang) }}</p>
-      {% else %}
+      {% elif not j %}
         <p class="empty">{{ t('proof_hint', lang) }}</p>
       {% endif %}
     </section>

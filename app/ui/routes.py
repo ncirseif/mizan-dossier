@@ -29,12 +29,13 @@ from app.core.security import (
 )
 from app.core.storage import UploadRejected
 from app.dossiers import service
-from app.ui.i18n import t, tool_label, upload_error
+from app.ui.i18n import intent_label, t, tool_label, upload_error
 from app.ui.review import build_review, client_doc_state
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
-templates.env.globals.update(format_tnd=format_tnd, t=t, tool_label=tool_label, client_doc_state=client_doc_state)
+templates.env.globals.update(format_tnd=format_tnd, t=t, tool_label=tool_label, intent_label=intent_label,
+                             client_doc_state=client_doc_state)
 
 CLIENT_STEPS = ["received", "waiting_validation", "waiting_documents", "done"]
 
@@ -169,7 +170,7 @@ def cabinet_case(case_id: int, request: Request, user: User | None = Depends(cur
     user = need(user, Role.ACCOUNTANT)
     case = load_case_for(user, case_id, db)
     view = service.build_case_view(db, user, case)
-    review = build_review(view, _int_param(request, "line"), _int_param(request, "doc"))
+    review = build_review(view, _int_param(request, "line"), _int_param(request, "doc"), _int_param(request, "journal"))
     exports = list(db.execute(select(Export).where(Export.case_id == case.id).order_by(Export.id.desc())).scalars())
     return render(request, "cabinet_case.html", user, view=view, r=review, exports=exports)
 
@@ -233,6 +234,33 @@ def cabinet_correct_field(case_id: int, field_id: int, request: Request, value: 
     except HTTPException as e:
         flash(request, "error", str(e.detail))
     return RedirectResponse(f"/cabinet/cases/{case_id}", status_code=303)
+
+
+@router.post("/cabinet/cases/{case_id}/journal/{line_id}/correction", dependencies=[Depends(csrf_protect)])
+def cabinet_correct_journal(case_id: int, line_id: int, request: Request, amount: str = Form(""),
+                            reason: str = Form(""), user: User | None = Depends(current_user_optional),
+                            db: Session = Depends(get_db)):
+    """Accountant corrects one journal line: B writes a NEW line (replaces_id), the original stays visible."""
+    user = need(user, Role.ACCOUNTANT)
+    case = load_case_for(user, case_id, db)
+    lang = _lang(request, user)
+    if not amount.strip() or len(reason.strip()) < 3:
+        flash(request, "error", t("fl_journal_need_reason", lang))
+        return RedirectResponse(f"/cabinet/cases/{case_id}?journal={line_id}#proof", status_code=303)
+    try:
+        from app.dossiers.journal import correct_journal_line
+    except ImportError:  # B's journal module not merged yet
+        flash(request, "error", t("fl_journal_unavailable", lang))
+        return RedirectResponse(f"/cabinet/cases/{case_id}?journal={line_id}#proof", status_code=303)
+    try:
+        new = correct_journal_line(db, user, case, line_id, amount.strip(), reason.strip())
+        db.commit()
+        flash(request, "ok", t("fl_journal_corrected", lang))
+        return RedirectResponse(f"/cabinet/cases/{case_id}?journal={new.id}#proof", status_code=303)
+    except (HTTPException, ValueError) as e:
+        db.rollback()
+        flash(request, "error", str(getattr(e, "detail", e)))
+    return RedirectResponse(f"/cabinet/cases/{case_id}?journal={line_id}#proof", status_code=303)
 
 
 @router.post("/cabinet/cases/{case_id}/export", dependencies=[Depends(csrf_protect)])

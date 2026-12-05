@@ -256,3 +256,164 @@ def test_approved_export_offers_csv_and_excel(clients, db, seeded):
                     data={"csrf_token": _form_token(html), "seen_content_hash": h, "action": "approve"})
     assert "Export comptable prêt" in r.text
     assert re.search(r'/exports/\d+">CSV</a>', r.text) and re.search(r'/exports/\d+\?format=xlsx">Excel</a>', r.text)
+
+
+def test_success_flash_has_a_single_check_mark(clients, db, seeded):
+    case = build_demo_case(db, seeded["users"]["sami"])
+    expert = clients["expert"][0]
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    pid = re.search(r'/proposals/(\d+)"', html).group(1)
+    h = re.search(r'name="seen_content_hash" value="([0-9a-f]+)"', html).group(1)
+    r = expert.post(f"/cabinet/cases/{case.id}/proposals/{pid}",
+                    data={"csrf_token": _form_token(html), "seen_content_hash": h, "action": "approve"})
+    flash = re.search(r'<div class="flash ok"[^>]*>(.*?)</div>', r.text, re.S).group(1)
+    assert flash.count("✓") == 1 and "Message envoyé au client" in flash
+
+
+def test_live_trace_while_analyzing(clients, db, seeded):
+    """During `analyzing` the review page shows the steps already finished and refreshes itself (also without JS)."""
+    from app.core.models import AgentStep, Document
+    case = build_demo_case(db, seeded["users"]["sami"])
+    expert = clients["expert"][0]
+    assert 'class="live-trace"' not in expert.get(f"/cabinet/cases/{case.id}").text
+    doc = next(d for d in db.query(Document).filter_by(case_id=case.id) if "A-103" in d.original_name)
+    case.revision += 1
+    case.status = "analyzing"
+    db.add(AgentStep(case_id=case.id, revision=case.revision, step_no=1, tool="read_documents",
+                     input_json='{"documents": 3}', output_summary="3 pièces lues"))
+    db.add(AgentStep(case_id=case.id, revision=case.revision, step_no=2, tool="extract_invoice",
+                     input_json=f'{{"document_id": {doc.id}}}', output_summary="Écart trouvé : 100,000 TND"))
+    db.commit()
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    live = html[html.index('class="live-trace"'):]
+    live = live[:live.index("</ol>")]
+    assert "Lecture des pièces reçues" in live and "Lecture de la facture" in live and doc.original_name in live
+    assert "Écart trouvé : 100,000 TND" in live and "Étape suivante en cours" in live
+    assert live.index("Lecture des pièces reçues") < live.index("Lecture de la facture")  # arrival order
+    assert 'data-autorefresh="1"' in html and '<meta http-equiv="refresh"' in html
+
+
+@pytest.mark.parametrize("tool", ["read_documents", "classify_scope", "extract_invoice", "resolve_versions",
+                                  "understand_request", "list_bank_lines", "find_candidates", "link", "get_alerts",
+                                  "propose_reminder", "propose_summary", "propose_clarification", "security_alert",
+                                  "outil_refuse", "reponse_sans_outil", "complete_par_regle", "read_journal",
+                                  "check_journal", "actions_ouvertes"])
+def test_agent_tool_names_are_translated(tool):
+    for lang in ("fr", "en", "ar"):
+        label = tool_label(tool, lang)
+        assert tool not in label and label.strip(), (tool, lang)
+
+
+# ---- Journal (Excel) — CONTRACT §6. B fills CaseView.journal_lines / counters; here we inject them like B will ----
+def _with_journal(monkeypatch, lines, journal_open, all_justified=False):
+    from app.core.contracts import JournalLineOut
+    from app.dossiers import service
+    real_view = service.build_case_view
+
+    def view(*a, **kw):
+        v = real_view(*a, **kw)
+        bank = {b.label: b for b in v.bank_lines}
+        out = []
+        for spec in lines:
+            spec = dict(spec)
+            label = spec.pop("bank_label", None)
+            if label:
+                spec["bank_line_id"] = next((b.id for lbl, b in bank.items() if label in lbl), None)
+            out.append(JournalLineOut(**spec))
+        v.journal_lines = out
+        v.case.counters.journal_lines = sum(1 for j in out if j.active)
+        v.case.counters.journal_open = journal_open
+        if all_justified:
+            for lk in v.links:
+                lk.status = "justified"
+            v.case.counters.justified = v.case.counters.bank_lines_in_scope
+            v.case.counters.conflict = v.case.counters.missing = 0
+        return v
+    monkeypatch.setattr(service, "build_case_view", view)
+
+
+JOURNAL_CAP = dict(id=901, sheet="Achats novembre", cell="D4", row_index=4, supplier="Cap Services",
+                   reference="A-103", raw_amount="696,000", amount_millimes=696000, amount_display="696,000",
+                   status="conflict", bank_label="CAP",
+                   message="Journal 696,000 ≠ débit 596,000 (écart 100,000)")
+JOURNAL_ATLAS = dict(id=902, sheet="Achats novembre", cell="D2", row_index=2, supplier="Atlas", reference="A-101",
+                     raw_amount="1 190,000", amount_millimes=1190000, amount_display="1 190,000", status="ok",
+                     bank_label="ATLAS")
+
+
+def test_journal_column_and_separate_counter_at_3_of_3(clients, db, seeded, monkeypatch):
+    """3/3 justified AND 1 open journal gap: two separate counters; the journal gap row is shown first."""
+    case = build_demo_case(db, seeded["users"]["sami"])
+    expert = clients["expert"][0]
+    assert "Journal Excel : pas encore reçu" in expert.get(f"/cabinet/cases/{case.id}").text
+    _with_journal(monkeypatch, [JOURNAL_CAP, JOURNAL_ATLAS], journal_open=1, all_justified=True)
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    hero = html[html.index('id="hero-title"'):html.index('class="hero-side"')]
+    assert re.search(r'giant num ok">3</span>.*paiements justifiés sur.*giant num">3</span>', hero, re.S)
+    assert re.search(r'jcount jcount-bad">.*<b class="num">1</b>\s*<span>écart du journal ouvert', hero, re.S)
+    assert "<th scope=\"col\">Journal</th>" in html
+    # default selection = the row with the journal gap, its proof shows sheet + cell + value read
+    proof = html[html.index('id="proof"'):]
+    assert "Achats novembre" in proof and ">D4<" in proof and "« 696,000 »" in proof
+    assert "Journal 696,000 ≠ débit 596,000 (écart 100,000)" in proof
+    assert '/journal/901/correction"' in proof and 'name="reason" required minlength="3"' in proof
+
+
+def test_journal_cell_click_selects_its_proof_and_shows_struck_original(clients, db, seeded, monkeypatch):
+    case = build_demo_case(db, seeded["users"]["sami"])
+    original = dict(JOURNAL_CAP, active=False)
+    corrected = dict(JOURNAL_CAP, id=903, raw_amount="596,000", amount_millimes=596000, amount_display="596,000",
+                     status="ok", replaces_id=901, corrected_by="expert", correction_reason="Saisie erronée",
+                     message=None)
+    _with_journal(monkeypatch, [original, corrected, JOURNAL_ATLAS], journal_open=0, all_justified=True)
+    expert = clients["expert"][0]
+    html = expert.get(f"/cabinet/cases/{case.id}?journal=903").text
+    assert 'jcount jcount-ok' in html
+    proof = html[html.index('id="journal-proof"'):]
+    assert "« 596,000 »" in proof and "Saisie erronée" in proof
+    assert re.search(r'<s class="amount num">696,000</s>', proof)          # original stays visible, struck through
+    html = expert.get(f"/cabinet/cases/{case.id}?journal=902").text
+    assert ">D2<" in html[html.index('id="journal-proof"'):]
+
+
+def test_journal_correction_form_calls_b_and_requires_reason(clients, db, seeded, monkeypatch):
+    import sys
+    import types
+    case = build_demo_case(db, seeded["users"]["sami"])
+    expert = clients["expert"][0]
+    _with_journal(monkeypatch, [JOURNAL_CAP], journal_open=1)
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    tok = _form_token(html)
+    url = f"/cabinet/cases/{case.id}/journal/901/correction"
+    calls = []
+
+    def correct_journal_line(db_, user, case_, line_id, amount_text, reason):
+        calls.append((user.username, case_.id, line_id, amount_text, reason))
+        return types.SimpleNamespace(id=903)
+    # B's real module exists now: replace only the function (replacing the whole module broke checks.counters)
+    import app.dossiers.journal as journal_mod
+    monkeypatch.setattr(journal_mod, "correct_journal_line", correct_journal_line)
+
+    r = expert.post(url, data={"csrf_token": tok, "amount": "596,000", "reason": ""})
+    assert "motif" in r.text and not calls
+    assert expert.post(url, data={"amount": "596,000", "reason": "Saisie erronée"}).status_code == 403  # no CSRF
+    r = expert.post(url, data={"csrf_token": tok, "amount": "596,000", "reason": "Saisie erronée"},
+                    follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].endswith("?journal=903#proof")
+    assert calls == [(calls[0][0], case.id, 901, "596,000", "Saisie erronée")]
+    sami = clients["sami"][0]
+    assert sami.post(url, data={"csrf_token": tok, "amount": "1", "reason": "abc"}).status_code == 403
+
+
+def test_client_never_sees_journal_lines(clients, db, seeded, monkeypatch):
+    case = build_demo_case(db, seeded["users"]["sami"])
+    _with_journal(monkeypatch, [JOURNAL_CAP], journal_open=1)
+    page = clients["sami"][0].get(f"/client/cases/{case.id}").text
+    assert "696,000" not in page and "Achats novembre" not in page and "D4" not in page
+
+
+def test_journal_review_in_arabic(clients, db, seeded, monkeypatch):
+    case = build_demo_case(db, seeded["users"]["sami"])
+    _with_journal(monkeypatch, [JOURNAL_CAP], journal_open=1, all_justified=True)
+    html = clients["expert"][0].get(f"/cabinet/cases/{case.id}?lang=ar").text
+    assert "فارق مفتوح في الدفتر" in html and "تصحيح سطر الدفتر" in html

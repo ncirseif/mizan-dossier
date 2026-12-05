@@ -268,3 +268,43 @@ html.big main { max-width: none; }
 .payload { margin: .5rem 0; }
 .payload-body { white-space: pre-wrap; max-height: 50vh; overflow: auto; }
 .match .reason { display: none; }   /* the badge says it; the detail lives in the evidence panel */
+
+/* ---------- Live trace while the agent works (cabinet review, status analyzing) ---------- */
+.live { flex: 1; min-width: 0; }
+.live-trace { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .35rem; }
+.live-trace li { display: flex; gap: .5rem; align-items: baseline; padding: .35rem .5rem; border-radius: 6px;
+  background: var(--surface); color: var(--ink); }
+.live-trace li > span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.live-trace .tick { color: var(--ok); font-weight: 700; }
+.live-trace li.last { outline: 2px solid currentColor; outline-offset: -2px; }
+.live-trace li.next { background: transparent; color: inherit; align-items: center; }
+.spinner-sm { width: 1rem; height: 1rem; border-width: 2px; }
+
+/* ---------- Journal (Excel): its own counter, column and proof ---------- */
+.jcount { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .45rem; margin: .8rem 0 0;
+  padding: .45rem .85rem; border-radius: 8px; font-weight: 700; font-size: 1.1rem; border: 2px solid transparent; }
+.jcount b { font-size: 1.6rem; }
+.jcount-bad { background: var(--bad-bg); color: var(--bad); border-color: var(--bad); }
+.jcount-ok { background: var(--ok-bg); color: var(--ok); }
+.jcount-none { background: #f2f4f7; color: var(--ink-2); font-weight: 600; }
+.jcell { white-space: nowrap; }
+.jlink { display: inline-flex; gap: .35rem; align-items: center; text-decoration: none; padding: .1rem .25rem; border-radius: 6px; }
+.jlink:hover .amount, .jlink.current .amount { text-decoration: underline; }
+.jlink.current { outline: 2px solid var(--brand); }
+.jb-ok { background: var(--ok-bg); color: var(--ok); }
+.jb-ok::before { content: "✓"; }
+.jb-conflict { background: var(--bad-bg); color: var(--bad); }
+.jb-conflict::before { content: "≠"; }
+.jb-duplicate, .jb-review { background: var(--warn-bg); color: var(--warn); }
+.jb-duplicate::before { content: "⧉"; }
+.jb-review::before { content: "?"; }
+.jb-no_debit, .jb-none { background: #f2f4f7; color: var(--ink-2); }
+.jb-no_debit::before { content: "○"; }
+.jproof { border-inline-start: 5px solid var(--line); padding-inline-start: .8rem; margin: .6rem 0 1rem; }
+.jproof-bad { border-color: var(--bad); }
+.jproof h3 { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.jloc { font-size: 1.1rem; margin: .2rem 0 .5rem; }
+.jmsg-bad { color: var(--bad); font-weight: 700; font-size: 1.05rem; }
+.jhistory { list-style: none; padding: 0; margin: .4rem 0; }
+.jhistory s { color: var(--ink-2); font-size: 1.05rem; }
+.jcorrect summary { font-weight: 700; cursor: pointer; }

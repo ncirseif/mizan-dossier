@@ -97,19 +97,19 @@ _T: dict[str, tuple[str, str, str]] = {
     "fl_refused": ("« {name} » refusé : {reason}", "“{name}” refused: {reason}", "« {name} » مرفوض: {reason}"),
     "fl_request_sent": ("Demande envoyée au cabinet.", "Request sent to the firm.", "تم إرسال الطلب إلى المكتب."),
     "fl_decided": ("Décision enregistrée.", "Decision recorded.", "تم تسجيل القرار."),
-    "fl_sent": ("✓ Message envoyé au client.", "✓ Message sent to the client.", "✓ تم إرسال الرسالة إلى العميل."),
+    "fl_sent": ("Message envoyé au client.", "Message sent to the client.", "تم إرسال الرسالة إلى العميل."),
     "fl_rejected": ("Proposition refusée : rien n'a été envoyé.", "Proposal rejected: nothing was sent.",
                     "تم رفض الاقتراح: لم يرسل أي شيء."),
-    "fl_export_ready": ("✓ Export comptable prêt au téléchargement.", "✓ Accounting export ready to download.",
-                        "✓ التصدير المحاسبي جاهز للتنزيل."),
+    "fl_export_ready": ("Export comptable prêt au téléchargement.", "Accounting export ready to download.",
+                        "التصدير المحاسبي جاهز للتنزيل."),
     "fl_export_prepared": ("Export préparé : il attend votre approbation.", "Export prepared: it awaits your approval.",
                            "تم تحضير التصدير: في انتظار مصادقتك."),
     "fl_field_corrected": ("Champ corrigé. Relancez l'analyse pour mettre à jour les contrôles.",
                            "Field corrected. Run the analysis again to update the checks.",
                            "تم تصحيح الحقل. أعد التحليل لتحديث عمليات التحقق."),
-    "fl_wait_analysis": ("⏳ Analyse en cours : attendez la fin, la page se met à jour toute seule.",
-                         "⏳ Analysis running: wait for it to finish, the page refreshes by itself.",
-                         "⏳ التحليل قيد التنفيذ: انتظر انتهاءه، يتم تحديث الصفحة تلقائيًا."),
+    "fl_wait_analysis": ("Analyse en cours : attendez la fin, la page se met à jour toute seule.",
+                         "Analysis running: wait for it to finish, the page refreshes by itself.",
+                         "التحليل قيد التنفيذ: انتظر انتهاءه، يتم تحديث الصفحة تلقائيًا."),
     "fl_analysis_started": ("Analyse lancée.", "Analysis started.", "بدأ التحليل."),
 
     # ---- Cabinet queue
@@ -291,6 +291,63 @@ _T: dict[str, tuple[str, str, str]] = {
                               "كشف النسخ المكررة والفواتير المصححة"),
     "tool_ingest": ("Lecture des fichiers reçus", "Reading the received files", "قراءة الملفات المستلمة"),
     "tool_stub": ("Agent de test (aucune lecture réelle)", "Test agent (no real reading)", "وكيل تجريبي (دون قراءة فعلية)"),
+    "tool_read_documents": ("Lecture des pièces reçues", "Reading the received documents", "قراءة الوثائق المستلمة"),
+    "tool_security_alert": ("Consigne cachée dans un document : ignorée", "Hidden instruction in a document: ignored",
+                            "تعليمة مخفية في وثيقة: تم تجاهلها"),
+    "tool_outil_refuse": ("Action non autorisée refusée", "Unauthorised action refused", "تم رفض إجراء غير مسموح به"),
+    "tool_reponse_sans_outil": ("Le modèle a répondu sans agir", "The model answered without acting",
+                                "أجاب النموذج دون القيام بأي إجراء"),
+    "tool_complete_par_regle": ("Fin de l'analyse par les règles du cabinet", "Analysis completed by the firm's rules",
+                                "إتمام التحليل وفق قواعد المكتب"),
+    "tool_actions_ouvertes": ("Point sur les actions encore ouvertes", "Review of the actions still open",
+                              "مراجعة الإجراءات التي لا تزال مفتوحة"),
+    "tool_read_journal": ("Lecture du journal des achats (Excel)", "Reading the purchase journal (Excel)",
+                          "قراءة دفتر المشتريات (Excel)"),
+    "tool_check_journal": ("Comparaison journal ↔ banque", "Comparing journal ↔ bank", "مقارنة الدفتر ↔ البنك"),
+    "live_next": ("Étape suivante en cours…", "Next step in progress…", "الخطوة التالية قيد الإنجاز…"),
+    # ---- Journal (Excel), kept separate from "paiement justifié" ----
+    "journal": ("Journal", "Journal", "الدفتر"),
+    "journal_open_1": ("écart du journal ouvert", "open journal gap", "فارق مفتوح في الدفتر"),
+    "journal_open_n": ("écarts du journal ouverts", "open journal gaps", "فوارق مفتوحة في الدفتر"),
+    "journal_lines_read": ("{n} ligne(s) du journal lue(s)", "{n} journal line(s) read", "عدد أسطر الدفتر المقروءة: {n}"),
+    "journal_none": ("Journal Excel : pas encore reçu", "Excel journal: not received yet", "دفتر Excel: لم يُستلم بعد"),
+    "journal_unmatched": ("Écritures du journal sans débit correspondant", "Journal entries without a matching debit",
+                          "قيود في الدفتر دون خصم مطابق"),
+    "journal_proof": ("Journal des achats", "Purchase journal", "دفتر المشتريات"),
+    "journal_history": ("Versions précédentes", "Previous versions", "النسخ السابقة"),
+    "journal_replaced": ("remplacée", "replaced", "مستبدلة"),
+    "journal_correct": ("Corriger la ligne du journal", "Correct the journal line", "تصحيح سطر الدفتر"),
+    "journal_correct_note": ("L'original reste visible, barré. Le dossier change de révision : les brouillons en "
+                             "attente seront à refaire.",
+                             "The original stays visible, struck through. The file gets a new revision: pending "
+                             "drafts will be redone.",
+                             "يبقى الأصل ظاهرًا مشطوبًا. يتغيّر رقم مراجعة الملف: ستُعاد صياغة المسودات المعلّقة."),
+    "journal_inactive": ("Ligne remplacée : seule la dernière version est contrôlée.",
+                         "Replaced line: only the latest version is checked.",
+                         "سطر مستبدل: تُفحص النسخة الأخيرة فقط."),
+    "cell": ("cellule", "cell", "الخلية"),
+    "row": ("ligne", "row", "السطر"),
+    "value_read": ("Valeur lue", "Value read", "القيمة المقروءة"),
+    "new_amount": ("Nouveau montant", "New amount", "المبلغ الجديد"),
+    "js_ok": ("Conforme", "Matches", "مطابق"),
+    "js_conflict": ("Écart", "Mismatch", "فارق"),
+    "js_duplicate": ("Ligne en double", "Duplicate line", "سطر مكرر"),
+    "js_no_debit": ("Sans débit", "No debit", "دون خصم"),
+    "js_review": ("À vérifier", "To check", "للتحقق"),
+    "js_none": ("Non comparée", "Not compared", "غير مقارن"),
+    "fl_journal_corrected": ("Ligne du journal corrigée : l'original reste visible. Relancez l'analyse.",
+                             "Journal line corrected: the original stays visible. Run the analysis again.",
+                             "تم تصحيح سطر الدفتر: يبقى الأصل ظاهرًا. أعد تشغيل التحليل."),
+    "fl_journal_need_reason": ("Indiquez le montant et un motif (obligatoire).",
+                               "Enter the amount and a reason (required).",
+                               "أدخل المبلغ وسببًا (إلزامي)."),
+    "fl_journal_unavailable": ("Correction du journal pas encore disponible sur ce serveur.",
+                               "Journal correction not available on this server yet.",
+                               "تصحيح الدفتر غير متاح بعد على هذا الخادم."),
+    "intent_missing_documents": ("pièces manquantes", "missing documents", "الوثائق الناقصة"),
+    "intent_vat": ("question de TVA", "VAT question", "سؤال حول الأداء على القيمة المضافة"),
+    "intent_summary": ("synthèse du mois", "monthly summary", "ملخص الشهر"),
+    "intent_other": ("autre demande", "other request", "طلب آخر"),
     "tool_other": ("Outil « {tool} »", "Tool “{tool}”", "أداة « {tool} »"),
 
     # ---- Totals and documents list
@@ -379,6 +436,12 @@ def upload_error(message: str, lang: str = "fr") -> str:
     if not tr or lang == "fr":
         return message
     return tr[0] if lang == "en" else tr[1]
+
+
+def intent_label(intent: str | None, lang: str = "fr") -> str:
+    """Agent intent code -> words; an unknown code is shown as is (never hidden)."""
+    key = f"intent_{intent}"
+    return t(key, lang) if key in TEXTS else (intent or "")
 
 
 def tool_label(tool: str, lang: str = "fr") -> str:

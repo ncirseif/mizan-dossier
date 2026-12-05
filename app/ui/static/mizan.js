@@ -64,8 +64,8 @@ document.addEventListener("DOMContentLoaded", () => {
   if (document.body.dataset.autorefresh === "1") {
     setTimeout(function again() {
       const a = document.activeElement;
-      if (a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT") && a.value) return setTimeout(again, 3000);
+      if (a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT") && a.value) return setTimeout(again, 2000);
       window.location.reload();
-    }, 3000);
+    }, 2000);
   }
 });
