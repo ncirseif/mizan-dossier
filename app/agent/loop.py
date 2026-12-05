@@ -31,6 +31,7 @@ from app.core.models import (
     AgentStep,
     BankLine,
     Case,
+    Decision,
     JournalLine,
     CheckResult,
     DocFamily,
@@ -39,12 +40,14 @@ from app.core.models import (
     FieldQuality,
     Link,
     LinkStatus,
+    Proposal,
     ProposalKind,
 )
 from app.core.money import format_tnd
 from app.dossiers import checks
 
 INTENTS = ["missing_documents", "vat", "summary", "other"]
+BIG_CASE = 8   # more in-scope debits than this: obvious matches are linked by rule, the model does the rest
 # What the accountant must type for a photo nobody could read (the controls need them to justify a debit)
 PHOTO_FIELDS_TO_TYPE = ["supplier_name", "invoice_number", "invoice_date", "total_ht", "vat_rate", "vat_amount",
                         "total_ttc", "stamp_duty", "amount_payable"]
@@ -133,6 +136,8 @@ class AgentRun:
         self.rule_completed = False
         self.stop_reason = ""
         self.waiting_cabinet: str | None = None   # photo(s) waiting for the cabinet's entry: no client message
+        self.rejected: dict | None = None         # the accountant's last refusal (reason guides the wording)
+        self.intro_limit: int | None = None       # « trop long » -> max intro length, enforced by the code
 
     # ---- infrastructure ------------------------------------------------------------------------
     def trace(self, tool: str, inp: dict, out: str, rationale: str | None = None) -> None:
@@ -175,6 +180,11 @@ class AgentRun:
             self.trace("resolve_versions", {}, "Versions : " + (" ; ".join(
                 f"« {d.original_name} » {d.status}" for d in moved) or "aucune pièce remplacée ou en double"),
                 "Contrôle déterministe (rectificatives, doublons)")
+        for p in compose.pending_versions(self.db, self.case):
+            self.trace("version_a_confirmer", {"ancienne": p["old_id"], "nouvelle": p["new_id"]},
+                       f"Rectificatif {p['new_number']} reçu (remplace {p['old_number']}) : confirmation de la version "
+                       "par le cabinet attendue — rien n'est demandé au client, pas de synthèse avant la décision",
+                       "Le choix de la version retenue appartient à l'expert (cahier §2 et §4)")
 
     def _scan_injections(self) -> None:
         for rd in self.read:
@@ -340,7 +350,41 @@ class AgentRun:
                 f"Demande du client : <demande>{(self.case.request_text or '')[:1500]}</demande>\n"
                 f"Période indiquée : {self.case.period or 'non précisée'}.\n"
                 f"{n_in} débit(s) à justifier, {n_out} hors périmètre, {n_doc} facture(s) lue(s).\n"
-                "Commence par understand_request.")
+                + (f"L'expert a refusé la proposition précédente ({self.rejected['kind']}) avec ce motif : "
+                   f"<motif>{self.rejected['reason'][:300]}</motif>. Tiens-en compte pour la rédaction (ton, longueur, "
+                   "formulation) ; les faits (lignes, montants, écarts) sont fixés par le code et ne changent pas.\n"
+                   if self.rejected else "")
+                + (f"Contrainte du cabinet : introduction d'au plus {self.intro_limit} caractères, sans aucun montant.\n"
+                   if self.intro_limit else "")
+                + "Commence par understand_request.")
+
+    _BREVITY = re.compile(r"\blong|\bcourt|\bbref|\bbr[eè]ve|concis|une (seule )?phrase|moins de texte|short|"
+                          r"concise|too long|طويل|مختصر", re.I)
+
+    def brevity_limit(self) -> int | None:
+        """The accountant asked for a shorter text: the next intro must be shorter than the refused one (enforced
+        in code by verify_intro, not left to the model's goodwill)."""
+        if not self.rejected or not self._BREVITY.search(self.rejected["reason"]):
+            return None
+        prev = self.db.get(Proposal, self.rejected["proposal_id"]) if self.rejected.get("proposal_id") else None
+        parts = (prev.body.split("\n\n") if prev else [])
+        prev_intro = parts[1] if len(parts) > 1 and parts[0].strip().endswith(",") else (parts[0] if parts else "")
+        return max(30, min(120, len(prev_intro) - 1)) if prev_intro else 80
+
+    def last_rejection(self) -> dict | None:
+        """The accountant's last refusal for this case, if the latest decision is a refusal:
+        B's `last_rejection(db, case)` when delivered, else read from the Decision table (read-only)."""
+        from app.dossiers import service as dsvc
+        fn = getattr(dsvc, "last_rejection", None) or getattr(checks, "last_rejection", None)
+        if fn is not None:
+            r = fn(self.db, self.case)
+            return ({"proposal_id": r.get("proposal_id"), "kind": r.get("kind") or "proposition",
+                     "reason": str(r.get("reason") or "").strip()} if r and r.get("reason") else None)
+        row = self.db.execute(select(Decision, Proposal).join(Proposal, Proposal.id == Decision.proposal_id)
+                              .where(Proposal.case_id == self.case.id).order_by(Decision.id.desc()).limit(1)).first()
+        if row is None or row[0].action != "reject" or not (row[0].reason or "").strip():
+            return None
+        return {"proposal_id": row[1].id, "kind": row[1].kind, "reason": row[0].reason.strip()}
 
     # ---- purchase journal (docs/CONTRACT.md §6): C reads the XLSX, B imports and checks ----------------
     def _import_journals(self) -> None:
@@ -416,6 +460,7 @@ class AgentRun:
     def facts(self) -> compose.Facts:
         f = compose.build_facts(self.db, self.case, self.review_candidates, journal=self.journal_issues())
         f.period = self.period or f.period  # the period decided by understand_request (F2)
+        f.intro_limit = self.intro_limit
         return f
 
     # ---- period (F2) --------------------------------------------------------------------------------
@@ -534,12 +579,36 @@ class AgentRun:
 
     def t_list_bank_lines(self, a: dict):
         lk = self.links()
+        all_lines = self.bank_lines(True)
+        compact = len(all_lines) > BIG_CASE      # a big statement: only what is left to decide (small context)
         lines = [{"id": b.id, "date": f"{b.op_date:%d/%m/%Y}" if b.op_date else None, "libelle": b.label,
                   "montant": format_tnd(b.amount_millimes),
                   **({"deja_lie": lk[b.id].status} if b.id in lk else self._cands_hint(b))}
-                 for b in self.bank_lines(True)]
+                 for b in all_lines if not (compact and b.id in lk)]
         out = [{"id": b.id, "libelle": b.label, "motif": b.scope_reason} for b in self.bank_lines(False)]
-        return {"debits": lines, "hors_perimetre": out}, f"{len(lines)} débit(s) à justifier, {len(out)} hors périmètre"
+        obs = {"debits": lines, "hors_perimetre": out}
+        if compact:
+            obs["deja_traites"] = sum(1 for b in all_lines if b.id in lk)
+        return obs, f"{len(all_lines)} débit(s) à justifier ({len(lines)} restant(s)), {len(out)} hors périmètre"
+
+    def link_obvious(self) -> None:
+        """Big statement only: the code links the OBVIOUS debits itself (exact amount, supplier ≈ bank label, one
+        candidate), traced as such; the model keeps the hard cases (missing, gaps, ambiguities) and the message."""
+        done, left = [], 0
+        for bl in self.unlinked():
+            cands, amb = matching.rank(self.db, self.case, bl, self.used_docs)
+            best = cands[0] if cands else None
+            second = cands[1] if len(cands) > 1 else None
+            if amb or best is None or not best.amount_ok or best.label_score < 70 or (second and second.amount_ok):
+                left += 1
+                continue
+            link = self.do_link(bl, best.inv.document_id, "évident : montant exact et fournisseur ≈ libellé",
+                                by_rule=True)
+            done.append(f"ligne {bl.row_index} → {best.inv.number} ({link.status})")
+        self.trace("rapprochement_evident", {"lignes": len(done)},
+                   f"{len(done)} débit(s) évident(s) rapproché(s) par règle (montant exact + fournisseur ≈ libellé) ; "
+                   f"{left} laissé(s) au modèle" + (" — " + ", ".join(done[:30]) if done else ""),
+                   "Relevé volumineux : le code fait le déterministe, le modèle traite les cas difficiles")
 
     def t_list_documents(self, a: dict):
         docs = []
@@ -789,6 +858,15 @@ class AgentRun:
 
     def loop(self) -> None:
         deadline = time.monotonic() + settings.agent_timeout_s
+        self.rejected = self.last_rejection()
+        self.intro_limit = self.brevity_limit()
+        if self.rejected:
+            self.trace("refus_precedent", {"proposition": self.rejected["proposal_id"]},
+                       f"L'expert a refusé la proposition précédente ({self.rejected['kind']}) : « "
+                       f"{self.rejected['reason'][:200]} » — motif transmis au modèle pour la rédaction ; "
+                       "les faits restent fixés par le code", "Une décision humaine guide la proposition suivante")
+        if len(self.unlinked()) > BIG_CASE:
+            self.link_obvious()
         messages: list[dict] = [{"role": "user", "content": self.opening()}]
         invalid_streak = 0
         while not self.proposal_ids:
@@ -854,13 +932,12 @@ class AgentRun:
         made = ""
         facts = self.facts()
         if propose and not self.proposal_ids and not self.period_ambiguous and facts.waiting_cabinet:
-            names = ", ".join(d.original_name for d in compose.pending_photos(self.db, self.case))
-            self.waiting_cabinet = names
-            self.trace("attente_cabinet", {"photos": names},
-                       f"Aucun message au client : photo reçue ({names}), saisie du cabinet attendue. "
+            self.waiting_cabinet = self.cabinet_reason(facts)
+            self.trace("attente_cabinet", {"elements": [it.kind for it in facts.cabinet_items]},
+                       f"Aucun message au client : {self.waiting_cabinet}. "
                        + "; ".join(f"débit du {it.date} « {it.label} » {format_tnd(it.debit)} TND à vérifier"
-                                   for it in facts.items if it.kind == "pending_photo"),
-                       "Le client a déjà envoyé sa pièce : on ne lui redemande rien")
+                                   for it in facts.cabinet_items),
+                       "Décision ou saisie du cabinet attendue : on ne demande rien au client")
             return
         if propose and not self.proposal_ids:
             from app.dossiers.service import create_proposal
@@ -874,6 +951,16 @@ class AgentRun:
             self.rule_completed = True
         self.trace("complete_par_regle", {"motif": why[:200]},
                    "Complété par règle : " + (", ".join(done) or "aucune ligne restante") + made, why[:300])
+
+    def cabinet_reason(self, facts: compose.Facts) -> str:
+        parts = []
+        photos = ", ".join(d.original_name for d in compose.pending_photos(self.db, self.case))
+        if any(it.kind == "pending_photo" for it in facts.cabinet_items) and photos:
+            parts.append(f"photo reçue ({photos}), saisissez ses champs puis relancez l'analyse")
+        for it in facts.cabinet_items:
+            if it.kind == "pending_version" and it.reason not in parts:
+                parts.append(it.reason)
+        return " ; ".join(parts) or "décision du cabinet attendue"
 
     def post_checks(self) -> None:
         for doc_id in self.flags:

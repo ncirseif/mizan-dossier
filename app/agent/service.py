@@ -67,8 +67,7 @@ def run_analysis(db: Session, case_id: int, revision: int) -> AnalysisOutcome:
                   inputs={"revision": revision, "steps": run.step_no})
         return AnalysisOutcome(case_id=case_id, revision=revision, ok=False, steps=run.step_no, intent=run.intent,
                                period=run.period, llm_used=run.llm_used,
-                               error=f"À vérifier par le cabinet : photo reçue ({run.waiting_cabinet}), saisissez ses "
-                                     "champs puis relancez l'analyse (aucune demande au client)")
+                               error=f"À vérifier par le cabinet : {run.waiting_cabinet} (aucune demande au client)")
     llm_used = run.llm_used and not run.rule_completed
     log_event(db, actor="agent", action="agent.analysis", case_id=case_id,
               inputs={"revision": revision, "steps": run.step_no, "model_calls": run.turns,

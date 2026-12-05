@@ -54,6 +54,7 @@ class Facts:
     known_numbers: set[str]
     known_dates: set[str]
     wrong_period: list[dict] = field(default_factory=list)   # informative: invoice outside the period (not counted)
+    intro_limit: int | None = None   # the accountant asked for a shorter text: max intro length (code-enforced)
 
     @property
     def has_problems(self) -> bool:
@@ -61,12 +62,17 @@ class Facts:
 
     @property
     def client_items(self) -> list[Item]:
-        """What the CLIENT is asked about (a photo waiting for the cabinet's entry is never asked again)."""
-        return [it for it in self.items if it.kind != "pending_photo"]
+        """What the CLIENT is asked about. Cabinet-only items are never asked: a photo waiting for the cabinet's
+        entry, a rectificative waiting for the cabinet's confirmation of the retained version."""
+        return [it for it in self.items if it.kind not in CABINET_ONLY]
+
+    @property
+    def cabinet_items(self) -> list[Item]:
+        return [it for it in self.items if it.kind in CABINET_ONLY]
 
     @property
     def waiting_cabinet(self) -> bool:
-        """Only the cabinet can move the case forward (photo to type in): no message to the client."""
+        """Only the cabinet can move the case forward (photo to type in, version to confirm): no client message."""
         return bool(self.items) and not self.client_items
 
     @property
@@ -82,6 +88,47 @@ class Facts:
             if it.diff:
                 req.add(abs(it.diff))
         return req
+
+
+CABINET_ONLY = {"pending_photo", "pending_version"}
+
+
+def pending_versions(db: Session, case: Case) -> list[dict]:
+    """Rectificatives waiting for the cabinet's decision (cahier §2/§4 « l'expert confirme la version retenue »).
+    B's function if delivered (`checks.pending_versions`), else read from the data: two ACTIVE invoices of the case
+    where the newer one rectifies the older (field `rectifies_invoice`, or same supplier + number with a suffix).
+    While B still supersedes automatically, the old version is not active -> nothing is pending."""
+    fn = getattr(checks, "pending_versions", None)
+    if fn is not None:
+        out = []
+        for p in fn(db, case) or []:
+            old_id = p.get("old_id") or p.get("old_document_id") or p.get("doc_a")
+            new_id = p.get("new_id") or p.get("new_document_id") or p.get("doc_b")
+            if old_id and new_id:
+                out.append({"old_id": old_id, "new_id": new_id,
+                            "old_number": p.get("old_number"), "new_number": p.get("new_number")})
+        return out
+    active = list(db.execute(select(Document).where(Document.case_id == case.id, Document.status == DocStatus.ACTIVE,
+                                                    Document.family == "invoice")).scalars())
+    info = {}
+    for d in active:
+        fm = checks.field_map(db, case, d.id)
+        t = lambda n: (fm[n].value_text if fm.get(n) and fm[n].value_text else None)  # noqa: E731
+        info[d.id] = {"number": t("invoice_number"), "rect": t("rectifies_invoice"), "supplier": t("supplier_name")}
+    out = []
+
+    def key(s):
+        return re.sub(r"[^A-Z0-9]", "", (s or "").upper())
+    for new_id, n in info.items():
+        for old_id, o in info.items():
+            if old_id == new_id or not o["number"] or not n["number"]:
+                continue
+            explicit = n["rect"] and key(n["rect"]) == key(o["number"])
+            suffix = (key(n["number"]).startswith(key(o["number"])) and key(n["number"]) != key(o["number"])
+                      and key(o["supplier"]) == key(n["supplier"]) and o["supplier"])
+            if explicit or suffix:
+                out.append({"old_id": old_id, "new_id": new_id, "old_number": o["number"], "new_number": n["number"]})
+    return out
 
 
 AMOUNT_IN_TEXT = re.compile(
@@ -150,12 +197,22 @@ def build_facts(db: Session, case: Case, review_candidates: dict[int, list[str]]
     for c in db.execute(select(CheckResult).where(CheckResult.case_id == case.id, CheckResult.revision == rev)).scalars():
         allowed |= _money_in(c.message)
     links = list(db.execute(select(Link).where(Link.case_id == case.id, Link.revision == rev)).scalars())
+    pend_docs = {}
+    for p in pending_versions(db, case):
+        pend_docs[p["old_id"]] = p
+        pend_docs[p["new_id"]] = p
     for link in sorted(links, key=lambda x: (lines[x.bank_line_id].op_date or date.min, x.bank_line_id)
                        if x.bank_line_id in lines else (date.min, 0)):
         b = lines.get(link.bank_line_id)
         if b is None or not b.in_scope:
             continue
         base = dict(date=b.op_date.strftime("%d/%m/%Y") if b.op_date else "", label=b.label, debit=b.amount_millimes)
+        if link.document_id in pend_docs:   # a rectificative waits for the cabinet's decision: never asked of the client
+            p = pend_docs[link.document_id]
+            items.append(Item("pending_version", number=p["new_number"], doc_name=str(p["new_number"]),
+                              reason=f"rectificatif {p['new_number']} reçu (remplace {p['old_number']}) : "
+                                     "confirmation de la version par le cabinet attendue", **base))
+            continue
         if link.status == LinkStatus.JUSTIFIED:
             justified += 1
         elif link.status == LinkStatus.MISSING:
@@ -176,7 +233,8 @@ def build_facts(db: Session, case: Case, review_candidates: dict[int, list[str]]
                         allowed.add(abs(it.diff))
                 for c in db.execute(select(CheckResult).where(
                         CheckResult.case_id == case.id, CheckResult.revision == rev,
-                        CheckResult.document_id == link.document_id, CheckResult.ok.is_(False))).scalars():
+                        CheckResult.document_id == link.document_id, CheckResult.ok.is_(False))
+                        .order_by(CheckResult.code, CheckResult.message)).scalars():
                     if c.code not in ("MF_FORMAT",) and c.message not in it.details:
                         it.details.append(c.message)
             if link.status == LinkStatus.REVIEW and not it.details:
@@ -245,6 +303,9 @@ def facts_text(f: Facts) -> str:
         if it.kind == "pending_photo":
             out.append(f"- À VÉRIFIER PAR LE CABINET : débit du {it.date} « {it.label} » {format_tnd(it.debit)} TND — "
                        f"photo reçue ({it.doc_name}), saisie du cabinet attendue. NE RIEN DEMANDER AU CLIENT.")
+        elif it.kind == "pending_version":
+            out.append(f"- À VÉRIFIER PAR LE CABINET : débit du {it.date} « {it.label} » {format_tnd(it.debit)} TND — "
+                       f"{it.reason}. NE RIEN DEMANDER AU CLIENT.")
         elif it.is_journal:
             out.append(f"- JOURNAL ({_journal_kind_fr(it)}) : {_journal_where(it)} : " + (
                 f"journal {format_tnd(it.journal_amount)} TND" if it.journal_amount is not None else "montant illisible")
@@ -386,6 +447,9 @@ def verify_intro(f: Facts, subject: str, intro: str, kind: str = "reminder") -> 
         problems.append("introduction vide")
     if kind == "summary" and _money_in(intro):
         problems.append("montant dans l'introduction de la synthèse (le code écrit les totaux)")
+    if f.intro_limit and (len(intro.strip()) > f.intro_limit or _money_in(intro)):
+        problems.append(f"introduction plus longue que la consigne de l'expert ({len(intro.strip())} > "
+                        f"{f.intro_limit} caractères, sans montant)")
     if len(intro) > 600:
         problems.append("introduction trop longue")
     if re.search(r"\[[^\]\n]{2,40}\]|<[^>\n]{2,40}>|\{[^}\n]{2,40}\}", text):
@@ -421,6 +485,8 @@ def template_reminder(f: Facts, intro: str | None = None, subject: str | None = 
         default = _t(L, f"Après analyse de votre relevé bancaire {per}, nous avons besoin des éléments suivants :",
                      f"After reviewing your bank statement {per}, we need the following:",
                      f"بعد مراجعة كشف حسابكم البنكي {per}، نحتاج إلى ما يلي:")
+    if f.intro_limit and not intro:   # the accountant asked for less text: shortest neutral intro
+        default = _t(L, "Voici les points à régler :", "Here is what remains to be settled:", "إليكم النقاط المتبقية:")
     parts = _opening(L, intro, default)
     tnd = " TND"
     for it in f.client_items:

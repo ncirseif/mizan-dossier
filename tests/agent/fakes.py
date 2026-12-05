@@ -21,11 +21,12 @@ from app.agent.llm import LLMResponse, ToolCall
 
 class FakeModel:
     def __init__(self, mode: str = "good", photo: dict | None = None, period: str = "2026-11",
-                 subject: str | None = None, intro: str | None = None):
+                 subject: str | None = None, intro: str | None = None, stubborn: bool = False):
         self.mode = mode            # good | bad_amounts | unknown_tool | no_tools | down | down_in_loop
         self.photo = photo          # JSON returned for an image (vision); None -> nothing readable
         self.period = period
         self.subject, self.intro = subject, intro   # force what qwen3 sometimes wrote (raw text, totals)
+        self.stubborn = stubborn   # ignores the refusal reason (seen with the real qwen3: longer intro)
         self.calls = 0
         self.tool_turns: list[list[str]] = []
         self.offered: list[list[str]] = []   # tool names offered to the model at each turn
@@ -99,6 +100,8 @@ class FakeModel:
             if nxt == "link":
                 return [ToolCall(self._id(), "list_bank_lines", {})]
             intro = self.intro or "Après analyse de votre relevé, voici le point sur votre dossier."
+            if "<motif>" in str(messages[0]["content"]) and not self.stubborn:   # refused previous draft
+                intro = "Voici les points à régler."
             if self.mode == "bad_amounts":
                 intro += " Merci de régler aussi 999 999,000 TND (facture Z-999)."
             subject = self.subject or ("Pièces à compléter" if nxt == "propose_reminder" else "Votre dossier est complet")

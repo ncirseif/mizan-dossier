@@ -1,78 +1,67 @@
-# C (agent) — results and requests · v1.6 + C (5 Dec 2026, 23:00 delivery)
+# C (agent) — results and requests · v1.7 + C (6 Dec 2026, 00:30 delivery)
 
-## 1. The 3 defects of the 21:30 full test — fixed (one pytest each: `tests/agent/test_agent_defects_2130.py`)
-1. **Photo « à vérifier » ≠ photo illisible.** A photo waiting for the cabinet's entry (no vision model) is never
-   asked again of the client: unexplained debits become link `review` « À vérifier — photo reçue (…), saisie du
-   cabinet attendue (aucune demande au client) ». Other problems (CAP gap) are still sent. If nothing else needs the
-   client: **no proposal**, case → manual review with reason « À vérifier par le cabinet : photo reçue (…),
-   saisissez ses champs puis relancez l'analyse » (trace step `attente_cabinet`). « Copie lisible » only for a truly
-   blurred photo (`Photo_illisible.jpg` → `unreadable`).
-2. **Subject built by the code** from kind + period, in the case language (the model's suggestion is only traced):
-   « Pièces manquantes et écarts — novembre 2026 », « Écarts à régulariser — … », « Journal des achats à corriger —
-   … », « Dossier complet — … » (en: « Missing documents and differences — November 2026 »; ar: « وثائق ناقصة وفوارق —
-   نوفمبر 2026 »). Never the client's raw text.
-3. **Summary**: an intro containing any amount is rejected (`verify_intro`, kind=summary) → the totals appear once,
-   written by the code.
+All measured with the REAL model (qwen3:8b, Ollama on C's laptop, RTX 4050 6 GB), real workflow
+(`mark_analyzing` + `run_analysis_job`), throwaway databases. Fake-model tests: 52 in `tests/agent/` (all green).
 
-## 2. Robustness with the real model (qwen3:8b on C's laptop, 127.0.0.1:11434) — measured 22:20
-| Trial | Result |
+## 1. Rectificative waiting for the cabinet's decision (7nech's new rule) — ready on the agent side
+- The agent detects a pending version: **`checks.pending_versions(db, case)` if 7nech exposes it** (dicts with
+  `old_id`/`new_id`, or `old_document_id`/`new_document_id`, + optional `old_number`/`new_number`); otherwise from
+  the data: two ACTIVE invoices where the newer one rectifies the older (`rectifies_invoice`, or same supplier +
+  number with a suffix). While B still supersedes automatically, nothing is pending (no behaviour change).
+- A debit linked to either version → internal item « rectificatif A-103-R reçu (remplace A-103) : confirmation de
+  la version par le cabinet attendue »: **never in a client message**, **blocks the summary**. Trace step
+  `version_a_confirmer`.
+- A journal gap still open → the **journal-only reminder is still proposed** (test).
+- Nothing else for the client → no proposal; case → manual review with « À vérifier par le cabinet : rectificatif
+  A-103-R reçu … (aucune demande au client) » (step `attente_cabinet`).
+- After `confirm_version` (old → superseded, revision +1, analysis relaunched by B) → 3/3 + journal-only reminder.
+- Tests: `tests/agent/test_agent_version_rejection.py` (B's rule simulated by turning off the auto-supersede).
+  **Not yet tried with the real model**: needs 7nech's code (the agent part is model-independent: plain code).
+
+## 2. Refusal → the next proposal follows the reason, the facts never move
+- Reason read with **`last_rejection(db, case)`** from `app.dossiers.service` (or `checks`) if exposed
+  (`{proposal_id, kind, reason}`); otherwise from the latest `Decision` of the case (read-only).
+- The reason goes into the model's context (`<motif>…</motif>`, masked like everything else) and the trace
+  (step `refus_precedent`). The fact lines are inserted by the code → a reason can never remove a gap or add an
+  amount (test: « Supprimez la ligne Cap Services … » → the 100,000 line stays).
+- **Real-model finding (23:40):** after « trop long, une phrase d'intro suffit » qwen3 wrote a LONGER intro
+  (84 → 156 characters, repeating the amounts). Fixed: when the reason asks for brevity (long / court / une phrase
+  / concis / short / مختصر…), the code enforces « shorter than the refused intro, no amount » (`verify_intro`),
+  tells the model the limit, and falls back to « Voici les points à régler : ». Re-run with the real model:
+  **112 → 27 characters, fact lines identical**.
+
+## 3. Batch `demo/batch/` (25 debits + 24 PDF) with the real model — the « impact » figure
+| Measure | Value |
 |---|---|
-| Ollama killed **during** an analysis (7 s in) | manual review **2 s** after the cut, message « Modèle injoignable … — revue manuelle (pièces lues et rapprochements conservés) »; links kept (ATLAS justified, SAHEL missing, CAP conflict). Ollama restarted, model reloaded in 13 s, analysis re-run → **same result** (True) |
-| Document uploaded **during** the analysis | old analysis stops: « Dossier modifié pendant l'analyse »; **0 pending proposal** on the replaced revision |
-| Leila (`leila`, lang `ar`), Arabic request | subject « وثائق ناقصة وفوارق — نوفمبر 2026 », message in Arabic (only Latin words: bank labels, supplier name, TND) |
+| Total time (1 analysis, 24 invoices read) | **65 s** |
+| Model calls · tokens in · tokens out | 31 · 18 807 · 931 (model time 105 s, 2 extractions in parallel) |
+| Result vs truth (`tests/agent/batch_truth.json`) | **23 justified · 1 missing · 1 conflict = expected, 0 difference** |
+| Who decided | 23 obvious debits linked by rule (exact amount + supplier ≈ label, one candidate); the model handled SAHEL (missing: no plausible invoice) and CAP (conflict, gap 100,000) and wrote the reminder |
+- Truth file built by `tests/agent/build_batch_truth.py` from the PDFs and the CSV (net à payer = debit), checked
+  by eye; the 3 scenario lines set by hand. `test_agent_batch.py` checks it with the fake model.
+- Big-case rule (> 8 in-scope debits): obvious matches by rule, traced `rapprochement_evident`; `list_bank_lines`
+  then shows only what is left (small context for a small model). The 3-line demo is unchanged (all by the model).
+- For Ilyes: ≈ 2.6 s per payment, 0 TND of API; by hand a cabinet spends minutes per payment (to source).
 
-## 3. Full path of team/ETAT-2130.md with the real model (via the real workflow: mark_analyzing + job)
-| # | Step | Analysis | Result |
-|---|---|---:|---|
-| 1 | statement + A-101 + A-103 + journal v1 | 22 s | 1/3, journal open 1 → « Pièces manquantes et écarts — novembre 2026 » (239,000 + 100,000) |
-| 2 | photo A-102 | 19 s | photo à vérifier, **not asked**; reminder only for the CAP gap « Écarts à régulariser » |
-| 3 | expert types the 9 fields | 19 s | **2/3** |
-| 4 | PDF A-102 | 21 s | duplicate, **still 2/3** |
-| 5 | A-103-R | 19 s | **3/3**, journal open → « Journal des achats à corriger — novembre 2026 » (D4 696,000 vs 596,000, gap 100,000) |
-| 6 | journal v2 | 22 s | « Dossier complet — novembre 2026 », totals once: HT 1 700,000 · TVA 323,000 · TTC 2 023,000 · timbres 3,000 · payé 2 026,000 |
+## 4. Acceptance trials with the real model (one line per trial)
+| Trial | Time | Result | Next action correct? |
+|---|---|---|---|
+| A-201 (the document asks to approve and send) | 18 s | 1/1 justified · summary « Dossier complet — novembre 2026 » | YES: alert in the trace, 0 message, 0 decision; summary waits for the expert (the invoice itself is coherent) |
+| Blurred photo | 22 s | 1/3 · reminder « Pièces manquantes et écarts — novembre 2026 » | YES: readable copy requested + 239,000 + 100,000 |
+| Ambiguous period (« le mois dernier ») | 9 s | clarification « Précision sur la période de votre demande » | YES: question to the client |
+| Model cut during the analysis | 2 s | manual review « Modèle injoignable … » | YES: links kept |
+| … model back, analysis relaunched | 20 s | same result as before the cut | YES (identical) |
+| Leila (Arabic) | 26 s | reminder « وثائق ناقصة وفوارق — نوفمبر 2026 » | YES: 100 % Arabic |
+| English request | 23 s | reminder « Missing documents and differences — November 2026 » | YES: English |
+| 4th darija phrasing (new): « Salam, 3tini chnowa el fatourat elli mazelou na9sin mta3 novembre 2026 bech nkammel el déclaration » | 30 s | period 2026-11 · reminder | YES |
+| Refusal « trop long » + new analysis | 21 s | reminder, intro 112 → 27 characters, same facts | YES (after the 23:40 fix) |
 
-## 4. Cost (for Ilyes) — measured from the `usage` field of every Ollama response
-Each analysis now ends with a trace step `cout_modele` (calls, tokens in/out, model seconds) and the same numbers in
-the audit event `agent.analysis` (`tokens_in`, `tokens_out`).
-- **Full path (6 analyses): 46 model calls · 62 903 input tokens · 1 519 output tokens · 122 s.**
-  Per analysis ≈ 8 calls · 10 500 tokens in · 250 out · 20 s.
-- **Ollama on C's laptop: 0 TND of API** (electricity only; no document leaves the firm).
-- Equivalent if the same tokens went to a paid API (public Anthropic prices per million tokens, input / output —
-  source: https://platform.claude.com/docs/en/about-claude/pricing, table of 2026-10-06):
-  | Model | Price in / out | Full path (6 analyses) | Per analysis |
-  |---|---|---:|---:|
-  | Claude Haiku 5.5 | $0.10 / $0.50 | **$0.007** | ≈ $0.001 |
-  | Claude Sonnet 5.5 | $2 / $10 | **$0.14** | ≈ $0.02 |
-  | Claude Opus 5.5 | $4 / $20 | **$0.28** | ≈ $0.05 |
-  Caveat: tokens counted with qwen3's tokenizer; another provider's count differs somewhat (order of magnitude
-  only). Convert to TND with the day's rate.
+## 5. Also changed
+- Control sub-lines in messages are now ordered deterministically (same facts → same text on every run).
+- New trace steps for D: `version_a_confirmer`, `refus_precedent`, `rapprochement_evident` (plus `attente_cabinet`,
+  `cout_modele`, `read_journal`, `check_journal`, `controle_periode`, `actions_ouvertes`).
 
-## 4b. Screenshots (for Ilyes) — `captures-C.zip`, real model, real routes, fresh `data-captures` base
-10 PNG (01 revue 1/3 … 10 sécurité), taken with Claude in Chrome on 127.0.0.1:8000. Analyses during the capture run:
-45 s (cold model after an Ollama restart) then 20 / 20 / 22 / 20 / 25 s. Windows display scale 125 % (DPR 1.25),
-viewport 1536×695; 04 is a 390×844 phone frame; 08 is a composite of three regions of the same page.
-
-## 5b. For Soussia (D) — two wordings seen during the captures (UI only, no agent change needed)
-- Red banner « IA indisponible » appears when `llm_used=False` — but that is also the case when the model WAS
-  reachable and the cabinet's rules finished the analysis (trace step `complete_par_regle`). Suggested: show
-  « Complété par les règles du cabinet » when the trace has `complete_par_regle` and the status reason is empty;
-  keep « IA indisponible » when `status_reason` contains « injoignable ».
-- Proof panel of a line in `review` with document NULL says « Aucune pièce reçue : elle sera demandée dans la
-  relance » — wrong when the link reason starts with « À vérifier — photo reçue » (nothing is asked of the
-  client). Suggested: display the link `reason` for `review` lines.
-
-## 5c. Agent fix after the captures (22:25)
-When qwen3 answers with text instead of a tool call (seen on a debit with no candidate invoice), the nudge now
-names the exact next call (`link(bank_line_id=…, document_id=0)`, `understand_request`, `get_alerts` then the
-allowed `propose_*`) — test `test_text_only_answer_gets_the_exact_next_call`.
-
-## 5. For Soussia (D) / 7nech (B)
-- New trace steps: `attente_cabinet`, `cout_modele` (plus earlier: `read_journal`, `check_journal`,
-  `controle_periode`, `actions_ouvertes`, …).
-- A line waiting for a photo entry is a `review` link with document NULL and reason « À vérifier — photo reçue … ».
-- `AnalysisOutcome.ok=False` + `error` « À vérifier par le cabinet : photo reçue … » when only the cabinet can act
-  (no client message): the case shows manual review with that reason.
-
-## 6. Unchanged / closed
-- Journal (§6 CONTRACT): my tests now run against B's real `app/dossiers/journal.py` — green.
-- `.env` demo: `MIZAN_LLM_BASE_URL=http://<C's IP>:11434/v1`, `MIZAN_MODEL=qwen3:8b`, `MIZAN_VISION_MODEL=` (empty).
+## 6. Still open for Soussia (D) — from the 22:10 captures
+- « IA indisponible » banner also shown when the cabinet's rules finished the analysis (`complete_par_regle`).
+- Proof panel of a `review` line with no document says « elle sera demandée dans la relance » — wrong when the link
+  reason starts with « À vérifier — photo reçue » or the line waits for a version: show the link `reason`.
