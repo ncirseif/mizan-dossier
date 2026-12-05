@@ -36,6 +36,28 @@ class BankLineOut(BaseModel):
     scope_reason: str | None = None
 
 
+class JournalLineOut(BaseModel):
+    id: int
+    document_id: int | None = None
+    sheet: str | None = None
+    cell: str | None = None
+    row_index: int = 0
+    op_date: date | None = None
+    supplier: str = ""
+    reference: str | None = None
+    raw_amount: str | None = None
+    amount_millimes: int | None = None
+    amount_display: str | None = None
+    currency: str = "TND"
+    active: bool = True
+    replaces_id: int | None = None
+    corrected_by: str | None = None
+    correction_reason: str | None = None
+    status: str | None = None          # B: "ok" | "conflict" | "duplicate" | "no_debit" | "review"
+    bank_line_id: int | None = None    # B: the debit this entry was compared with
+    message: str | None = None         # B: e.g. "Journal 696,000 ≠ débit 596,000 (écart 100,000)"
+
+
 class FieldOut(BaseModel):
     id: int
     document_id: int
@@ -109,6 +131,9 @@ class Counters(BaseModel):
     review: int = 0
     documents_received: int = 0
     documents_active: int = 0
+    # Journal (Excel) — kept SEPARATE from "paiement justifié" (brief §2: the Excel gap stays open at 3/3)
+    journal_lines: int = 0       # active journal lines
+    journal_open: int = 0        # open journal issues (amount ≠ debit, duplicate line, entry without debit...)
 
 
 class Totals(BaseModel):
@@ -147,6 +172,7 @@ class CaseView(BaseModel):
     request_text: str
     documents: list[DocumentOut] = []
     bank_lines: list[BankLineOut] = []
+    journal_lines: list[JournalLineOut] = []
     links: list[LinkOut] = []
     fields: list[FieldOut] = []
     checks: list[CheckOut] = []

@@ -175,6 +175,30 @@ class BankLine(Base):
     scope_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
 
+class JournalLine(Base):
+    """One line of the client's purchase journal (Excel). Written by C (ingest), checked by B. Corrections never
+    overwrite: a corrected line is a NEW row with replaces_id -> the original stays visible (brief §2)."""
+    __tablename__ = "journal_lines"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    case_id: Mapped[int] = mapped_column(ForeignKey("cases.id"), index=True)
+    document_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id"), nullable=True)  # None = typed by the accountant
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    sheet: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    cell: Mapped[str | None] = mapped_column(String(20), nullable=True)      # proof, e.g. "D4" (amount cell)
+    row_index: Mapped[int] = mapped_column(Integer, default=0)              # 1-based row in the sheet
+    op_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    supplier: Mapped[str] = mapped_column(String(255), default="")
+    reference: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    raw_amount: Mapped[str | None] = mapped_column(String(50), nullable=True)  # as read in the cell
+    amount_millimes: Mapped[int | None] = mapped_column(Integer, nullable=True)  # None = unreadable / ambiguous
+    currency: Mapped[str] = mapped_column(String(3), default="TND")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)    # False once replaced (v2 file or correction)
+    replaces_id: Mapped[int | None] = mapped_column(ForeignKey("journal_lines.id"), nullable=True)
+    corrected_by: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    correction_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ExtractedField(Base):
     """A value read from a document, with its proof (F4, F9)."""
     __tablename__ = "extracted_fields"

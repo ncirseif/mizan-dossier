@@ -221,11 +221,50 @@ def main() -> None:
     shutil.copy(d1 / "Facture_A-101_Atlas.pdf", db)
     shutil.copy(d1 / "Facture_A-103_Cap.pdf", db)
 
+    make_journals(d1, d2, dt)
+
     print(f"Fichiers générés dans {ROOT}")
     for p in sorted(ROOT.rglob("*")):
         if p.is_file():
             print("  ", p.relative_to(ROOT))
 
 
+def write_journal(path: Path, rows: list[tuple]) -> None:
+    """Purchase journal as the client keeps it in Excel: date | fournisseur | référence | montant à payer | devise.
+    Amounts are typed as text with a comma, like a Tunisian accountant would (parse_tnd reads them)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Achats novembre"
+    ws.append(["Date", "Fournisseur", "Référence", "Montant à payer", "Devise"])
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for r in rows:
+        ws.append(list(r))
+    for col, w in zip("ABCDE", (12, 26, 12, 18, 8)):
+        ws.column_dimensions[col].width = w
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)
+
+
+def make_journals(d1: Path, d2: Path, dt: Path) -> None:
+    """Brief §2: journal v1 says 696,000 for Cap Services (bank 596,000) -> gap stays open even at 3/3.
+    v2 (client correction) says 596,000. Reference unknown for Sahel (the invoice number is not known yet)."""
+    v1 = [("06/11/2026", "Atelier Atlas Démo", "A-101", "1 191,000", "TND"),
+          ("13/11/2026", "Papier Sahel Démo", None, "239,000", "TND"),
+          ("23/11/2026", "Services Cap Démo", "A-103", "696,000", "TND")]
+    write_journal(d1 / "journal_achats_novembre.xlsx", v1)
+    v2 = [v1[0], (v1[1][0], v1[1][1], "A-102", "239,000", "TND"), (v1[2][0], v1[2][1], "A-103-R", "596,000", "TND")]
+    write_journal(d2 / "journal_achats_novembre_v2.xlsx", v2)
+    # isolated test: the same line typed twice (must be flagged, never counted twice)
+    write_journal(dt / "journal_ligne_dupliquee.xlsx", v1 + [v1[0]])
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+    if "--journals-only" in sys.argv:
+        make_journals(ROOT / "01-depart", ROOT / "02-reponse", ROOT / "tests")
+        print("Journaux Excel générés.")
+    else:
+        main()

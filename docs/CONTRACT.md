@@ -75,3 +75,22 @@ Errors: `{"detail": "message lisible en français"}`. 404 is identical for "abse
 Interactive docs: http://127.0.0.1:8000/api/docs
 
 **v1 (after D merge):** `CaseSummary.llm_used: bool | None` (optional). B fills it in `_summary` from the last `AnalysisOutcome.llm_used` (or `AgentStep` tools); UI shows « IA indisponible » when False.
+
+## 6. Journal Excel (v1.3 — brief §2 « l'écart Excel reste ouvert »)
+Shared table `app.core.models.JournalLine` (sheet, cell, row_index, op_date, supplier, reference, raw_amount,
+amount_millimes|None, currency, active, replaces_id, corrected_by, correction_reason, revision). Contract
+`JournalLineOut` (+ status, bank_line_id, message filled by B). `CaseView.journal_lines`. `Counters.journal_lines`,
+`Counters.journal_open` — **kept separate from "paiement justifié"**: 3/3 justified can coexist with journal_open = 1.
+
+| Who | Function | Behaviour |
+|---|---|---|
+| C | `app.agent.ingest` reads the XLSX (openpyxl) | rows -> `list[dict]` {sheet, cell (amount cell, e.g. "D4"), row_index, op_date, supplier, reference, raw_amount, amount_millimes (parse_tnd, None if ambiguous), currency}; then calls B's `import_journal` |
+| B | `app.dossiers.journal.import_journal(db, case, document, rows, actor="agent") -> list[JournalLine]` | writes rows; a newer journal document deactivates the older active lines (active=False) and links them (`replaces_id`); originals stay readable |
+| B | `app.dossiers.journal.check_journal(db, case) -> list[dict]` | per active line: `ok` (amount = matched debit), `conflict` (amount ≠ debit: exact gap), `duplicate` (same date+supplier+amount twice: never counted twice), `no_debit` (unpaid invoice: allowed, informative), `review`; writes CheckResult `JOURNAL_MATCHES_DEBIT` with expected/observed; feeds counters + `case_alerts` (`journal_conflict` items) |
+| B | `app.dossiers.journal.correct_journal_line(db, user, case, line_id, amount_text, reason) -> JournalLine` | accountant only, reason required, NEW row with `replaces_id`, `corrected_by`, bumps revision (stales proposals), audited |
+| B | route `POST /api/cases/{id}/journal/{line_id}/correction` | csrf + load_case_for + accountant |
+| C | agent decision | 3/3 justified **and** `journal_open > 0` -> `propose_reminder` asking ONLY for the corrected journal (quotes journal 696,000 vs debit 596,000, gap 100,000) — never `propose_summary` while a journal gap is open |
+| D | review screen | columns **Banque / Journal / Pièce / Résultat**; a 2nd counter « écarts du journal »; proof panel shows sheet + cell; correction form (amount + reason) with the original struck through |
+
+Demo files: `demo/01-depart/journal_achats_novembre.xlsx` (Cap 696,000), `demo/02-reponse/journal_achats_novembre_v2.xlsx`
+(596,000), `demo/tests/journal_ligne_dupliquee.xlsx`. Regenerate: `python scripts/make_demo_files.py --journals-only`.
