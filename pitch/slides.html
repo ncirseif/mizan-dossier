@@ -1,0 +1,763 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mizan Dossier — Pitch INSIGHT 2.0</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --ink: #14213d;
+      --muted: #526075;
+      --brand: #0f5c6e;
+      --brand-soft: #e6f2f5;
+      --ok: #1e7f4f;
+      --ok-bg: #e6f4ec;
+      --warn: #9a5b00;
+      --warn-bg: #fff3dc;
+      --bad: #b3261e;
+      --bad-bg: #fdeceb;
+      --border: #d8e1ec;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      height: 100%;
+      background: #e9eef5;
+      color: var(--ink);
+      font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .deck {
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .slide {
+      display: none;
+      width: min(96vw, calc(92vh * 16 / 9));
+      aspect-ratio: 16 / 9;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: 0 18px 48px rgba(20, 33, 61, 0.12);
+      padding: 48px 60px 44px;
+      flex-direction: column;
+      justify-content: space-between;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .slide.active {
+      display: flex;
+    }
+
+    .slide::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 8px;
+      background: linear-gradient(90deg, var(--ink) 0%, var(--brand) 100%);
+    }
+
+    /* Slide 1: hook only */
+    .slide.hook {
+      justify-content: center;
+      align-items: center;
+      text-align: center;
+      padding: 72px 90px;
+      background: linear-gradient(160deg, #ffffff 0%, #f1f6fa 100%);
+    }
+
+    .hook-title {
+      font-size: clamp(34px, 4.4vw, 62px);
+      line-height: 1.18;
+      font-weight: 800;
+      color: var(--ink);
+      letter-spacing: -0.02em;
+      max-width: 18ch;
+    }
+
+    .hook-accent {
+      color: var(--brand);
+    }
+
+    header.slide-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 20px;
+      border-bottom: 2px solid var(--border);
+      padding-bottom: 14px;
+    }
+
+    .eyebrow {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--brand);
+      margin-bottom: 6px;
+    }
+
+    h1 {
+      font-size: clamp(26px, 2.7vw, 38px);
+      line-height: 1.15;
+      color: var(--ink);
+      font-weight: 800;
+    }
+
+    .slide-num {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .content {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 22px;
+      padding: 18px 0 8px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+      align-items: stretch;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+      align-items: stretch;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card.brand {
+      border-left: 6px solid var(--brand);
+      background: var(--brand-soft);
+    }
+
+    .card.ink {
+      background: var(--ink);
+      color: #ffffff;
+      border-color: var(--ink);
+    }
+
+    .card.ink p, .card.ink li {
+      color: #dce5f2;
+    }
+
+    h2 {
+      font-size: 22px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .card.ink h2 { color: #ffffff; }
+
+    p, li {
+      font-size: 20px;
+      line-height: 1.45;
+      color: var(--ink);
+    }
+
+    ul.clean {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    ul.clean li {
+      padding-left: 24px;
+      position: relative;
+    }
+
+    ul.clean li::before {
+      content: "▪";
+      position: absolute;
+      left: 0;
+      color: var(--brand);
+      font-weight: 700;
+    }
+
+    .stat {
+      font-size: 42px;
+      font-weight: 800;
+      color: var(--brand);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.1;
+    }
+
+    .stat.warn { color: var(--warn); }
+    .stat.ok { color: var(--ok); }
+    .stat.bad { color: var(--bad); }
+
+    .label-muted {
+      font-size: 16px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .pill {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .pill-ok { background: var(--ok-bg); color: var(--ok); }
+    .pill-warn { background: var(--warn-bg); color: var(--warn); }
+    .pill-bad { background: var(--bad-bg); color: var(--bad); }
+    .pill-brand { background: var(--brand-soft); color: var(--brand); }
+
+    .quote-banner {
+      background: var(--ink);
+      color: #ffffff;
+      border-radius: 12px;
+      padding: 18px 26px;
+      font-size: 24px;
+      font-weight: 700;
+      text-align: center;
+      letter-spacing: -0.01em;
+    }
+
+    /* Flow diagram on slide 3 */
+    .flow {
+      display: grid;
+      grid-template-columns: 1fr auto 1.35fr auto 1fr auto 1.15fr auto 1fr;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .flow-box {
+      background: var(--card);
+      border: 2px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 14px;
+      text-align: center;
+      min-height: 148px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    .flow-box.mizan {
+      border-color: var(--brand);
+      background: var(--brand-soft);
+    }
+
+    .flow-box.human {
+      border-color: var(--ok);
+      background: var(--ok-bg);
+    }
+
+    .flow-box strong {
+      font-size: 19px;
+      color: var(--ink);
+    }
+
+    .flow-box span {
+      font-size: 15px;
+      line-height: 1.35;
+      color: var(--muted);
+    }
+
+    .flow-arrow {
+      font-size: 28px;
+      font-weight: 800;
+      color: var(--brand);
+    }
+
+    /* Demo placeholder frame on slide 4 */
+    .capture-frame {
+      flex: 1;
+      border: 3px dashed var(--brand);
+      border-radius: 14px;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      text-align: center;
+      padding: 28px;
+    }
+
+    .capture-title {
+      font-size: 28px;
+      font-weight: 800;
+      color: var(--brand);
+    }
+
+    .capture-sub {
+      font-size: 18px;
+      color: var(--muted);
+      max-width: 56ch;
+    }
+
+    /* Trust list on slide 5 */
+    .trust-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+    }
+
+    .trust-item {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-left: 6px solid var(--brand);
+      border-radius: 10px;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .trust-item.full {
+      grid-column: 1 / -1;
+      border-left-color: var(--ok);
+      background: var(--ok-bg);
+    }
+
+    .trust-item strong {
+      font-size: 19px;
+      color: var(--ink);
+    }
+
+    .trust-item span {
+      font-size: 17px;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+
+    footer.slide-foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 14px;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+    }
+
+    /* Screen navigation HUD */
+    .hud {
+      position: fixed;
+      bottom: 16px;
+      right: 20px;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      background: rgba(20, 33, 61, 0.92);
+      color: #ffffff;
+      padding: 8px 12px;
+      border-radius: 999px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+      z-index: 100;
+    }
+
+    .hud button {
+      background: transparent;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+
+    .hud button:hover {
+      background: var(--brand);
+      border-color: var(--brand);
+    }
+
+    .hud span {
+      font-size: 14px;
+      font-variant-numeric: tabular-nums;
+      padding: 0 6px;
+    }
+
+    /* Print to PDF 16:9 */
+    @page {
+      size: 13.333in 7.5in;
+      margin: 0;
+    }
+
+    @media print {
+      * {
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+
+      html, body {
+        background: #ffffff;
+        height: auto;
+      }
+
+      .deck {
+        display: block;
+        width: auto;
+        height: auto;
+        padding: 0;
+      }
+
+      .slide {
+        display: flex !important;
+        width: 13.333in;
+        height: 7.5in;
+        border: none;
+        border-radius: 0;
+        box-shadow: none;
+        page-break-after: always;
+        break-after: page;
+      }
+
+      .slide:last-of-type {
+        page-break-after: auto;
+        break-after: auto;
+      }
+
+      .hud {
+        display: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="deck" id="deck">
+
+    <!-- SLIDE 1 -->
+    <section class="slide hook active" aria-label="Slide 1">
+      <div class="hook-title">
+        « Trois paiements fournisseurs, deux factures.<br>
+        <span class="hook-accent">Combien peut-on justifier&nbsp;?</span> »
+      </div>
+    </section>
+
+    <!-- SLIDE 2 -->
+    <section class="slide" aria-label="Slide 2">
+      <header class="slide-head">
+        <div>
+          <div class="eyebrow">01 · Le problème terrain</div>
+          <h1>Un rapprochement manuel lent et répétitif</h1>
+        </div>
+        <div class="slide-num">2 / 7</div>
+      </header>
+
+      <div class="content">
+        <div class="card brand">
+          <p>Chaque mois, le collaborateur ouvre le relevé bancaire ligne par ligne, cherche les factures fournisseurs, vérifie HT / TVA / timbre à la main, relance le client et recommence quand la pièce arrive.</p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="label-muted">Temps moyen par débit (mentor)</div>
+            <div class="stat warn">[À COMPLÉTER]</div>
+            <p>Ouvrir la pièce, contrôler les totaux et tracer ce qui manque.</p>
+          </div>
+          <div class="card">
+            <div class="label-muted">Volume mensuel par client TPE</div>
+            <div class="stat">[À COMPLÉTER]</div>
+            <p>Factures et lignes bancaires à justifier chaque clôture.</p>
+          </div>
+          <div class="card">
+            <div class="label-muted">Risque sans outillage</div>
+            <div class="stat bad">Erreurs &amp; retards</div>
+            <p>Pièces manquantes tardives, erreurs de calcul non détectées, relances vagues.</p>
+          </div>
+        </div>
+      </div>
+
+      <footer class="slide-foot">
+        <span>Mizan Dossier · ميزان</span>
+        <span>INSIGHT 2.0 — ESPRIM Monastir</span>
+      </footer>
+    </section>
+
+    <!-- SLIDE 3 -->
+    <section class="slide" aria-label="Slide 3">
+      <header class="slide-head">
+        <div>
+          <div class="eyebrow">02 · La solution Mizan</div>
+          <h1>Un agent encadré par du code déterministe</h1>
+        </div>
+        <div class="slide-num">3 / 7</div>
+      </header>
+
+      <div class="content">
+        <div class="quote-banner">
+          « L'IA lit et rédige · le code vérifie · le comptable décide »
+        </div>
+
+        <div class="flow">
+          <div class="flow-box">
+            <strong>1. Client</strong>
+            <span>Dépose relevé CSV, factures PDF ou photos (FR / AR / darija)</span>
+          </div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-box mizan">
+            <strong>2. Mizan</strong>
+            <span>Lecture des pièces, rapprochement bancaire, contrôles arithmétiques en millimes</span>
+          </div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-box">
+            <strong>3. Proposition</strong>
+            <span>Relance précise ou export CSV lié à une révision</span>
+          </div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-box human">
+            <strong>4. Comptable</strong>
+            <span>Vérifie les preuves, modifie si besoin, approuve ou refuse</span>
+          </div>
+          <div class="flow-arrow">→</div>
+          <div class="flow-box">
+            <strong>5. Client</strong>
+            <span>Reçoit la relance approuvée et complète son dossier</span>
+          </div>
+        </div>
+
+        <div style="display:flex; gap:12px; justify-content:center; flex-wrap:wrap;">
+          <span class="pill pill-ok">✓ Justifié</span>
+          <span class="pill pill-warn">? À vérifier</span>
+          <span class="pill pill-bad">≠ Écart / ∅ Pièce manquante</span>
+        </div>
+      </div>
+
+      <footer class="slide-foot">
+        <span>Mizan Dossier · ميزان</span>
+        <span>Architecture agentique supervisée</span>
+      </footer>
+    </section>
+
+    <!-- SLIDE 4 -->
+    <section class="slide" aria-label="Slide 4">
+      <header class="slide-head">
+        <div>
+          <div class="eyebrow">03 · Démonstration en direct</div>
+          <h1>Vue cabinet : preuve chiffrée et validation humaine</h1>
+        </div>
+        <div class="slide-num">4 / 7</div>
+      </header>
+
+      <div class="content">
+        <div class="capture-frame">
+          <div class="capture-title">[ Capture d'écran de la démo à insérer ]</div>
+          <p class="capture-sub">
+            Écran Cabinet → dossier : compteur « 1 paiement justifié sur 3 », tableau Banque / Pièce / Résultat,
+            panneau Preuve sur A-103 (écart de 100,000 TND en rouge) et proposition de relance prête à approuver.
+          </p>
+        </div>
+      </div>
+
+      <footer class="slide-foot">
+        <span>Mizan Dossier · ميزان</span>
+        <span>Parcours complet : 1/3 → relance approuvée → 3/3 → 2 026,000 TND</span>
+      </footer>
+    </section>
+
+    <!-- SLIDE 5 -->
+    <section class="slide" aria-label="Slide 5">
+      <header class="slide-head">
+        <div>
+          <div class="eyebrow">04 · Confiance et sécurité</div>
+          <h1>Contrôle total du cabinet, traçabilité de bout en bout</h1>
+        </div>
+        <div class="slide-num">5 / 7</div>
+      </header>
+
+      <div class="content">
+        <div class="trust-grid">
+          <div class="trust-item">
+            <strong>Aucune action sans approbation humaine</strong>
+            <span>L'agent ne peut ni envoyer de relance ni exporter : seul le comptable approuve (anti-double-clic et anti-décision périmée).</span>
+          </div>
+          <div class="trust-item">
+            <strong>Isolement strict des clients</strong>
+            <span>Chaque dossier est cloisonné par client et vérifié côté serveur ; aucune fuite ni accès aux brouillons internes.</span>
+          </div>
+          <div class="trust-item">
+            <strong>Données envoyées à l'IA masquées et visibles</strong>
+            <span>Matricule fiscal, RIB, téléphone et adresse sont masqués avant appel API et consultables sur <code>/cabinet/sent-data</code>.</span>
+          </div>
+          <div class="trust-item">
+            <strong>Journal d'audit infalsifiable</strong>
+            <span>Chaîne de hachage SHA-256 vérifiable à tout moment ; détection immédiate en cas de modification.</span>
+          </div>
+          <div class="trust-item full">
+            <strong>Données 100 % fictives &amp; zéro secret dans le dépôt</strong>
+            <span>Entreprises « Démo », matricules 999xxxx, aucune clé API ni mot de passe dans Git ; bascule automatique en revue manuelle si l'IA est indisponible.</span>
+          </div>
+        </div>
+      </div>
+
+      <footer class="slide-foot">
+        <span>Mizan Dossier · ميزان</span>
+        <span>Conformité et supervision</span>
+      </footer>
+    </section>
+
+    <!-- SLIDE 6 -->
+    <section class="slide" aria-label="Slide 6">
+      <header class="slide-head">
+        <div>
+          <div class="eyebrow">05 · Impact mesuré</div>
+          <h1>Gain de temps et anomalies détectées sur le même dossier</h1>
+        </div>
+        <div class="slide-num">6 / 7</div>
+      </header>
+
+      <div class="content">
+        <div class="grid-2">
+          <div class="card">
+            <h2>Chronomètre sur lot de 25 lignes (n = 1)</h2>
+            <div style="display:flex; justify-content:space-between; align-items:baseline; margin-top:8px;">
+              <span class="label-muted">À la main</span>
+              <span class="stat bad">[À COMPLÉTER] min</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:baseline;">
+              <span class="label-muted">Avec Mizan</span>
+              <span class="stat ok">[À COMPLÉTER] min</span>
+            </div>
+            <p class="label-muted" style="margin-top:8px;">Mesure sur le même lot fictif <code>demo/batch/</code> (25 paiements).</p>
+          </div>
+
+          <div class="card">
+            <h2>Anomalies trouvées automatiquement</h2>
+            <ul class="clean">
+              <li><span class="pill pill-bad">Manquant</span> Facture A-102 (<code>239,000 TND</code>) signalée dès le 1er passage.</li>
+              <li><span class="pill pill-bad">Écart</span> Erreur de <code>+100,000 TND</code> sur A-103 (<code>595,000 ≠ 695,000</code>).</li>
+              <li><span class="pill pill-warn">Hors périmètre</span> Frais bancaires (<code>15,000 TND</code>) écartés proprement.</li>
+              <li><span class="pill pill-ok">Doublon</span> A-102 photo + PDF dédupliquée sans double comptage.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <footer class="slide-foot">
+        <span>Mizan Dossier · ميزان</span>
+        <span>Mesure honnête · n = 1 sur données fictives</span>
+      </footer>
+    </section>
+
+    <!-- SLIDE 7 -->
+    <section class="slide" aria-label="Slide 7">
+      <header class="slide-head">
+        <div>
+          <div class="eyebrow">06 · Passage au pilote</div>
+          <h1>Tester en conditions réelles, sans perturber le cabinet</h1>
+        </div>
+        <div class="slide-num">7 / 7</div>
+      </header>
+
+      <div class="content">
+        <div class="grid-3">
+          <div class="card brand">
+            <h2>Périmètre pilote</h2>
+            <div class="stat">1 × 1 × 1</div>
+            <p><strong>1</strong> cabinet comptable<br><strong>1</strong> collaborateur<br><strong>1</strong> clôture mensuelle</p>
+          </div>
+
+          <div class="card">
+            <h2>Tarif à tester</h2>
+            <div class="stat ok">60 TND</div>
+            <p>par mois pour <strong>30 dossiers</strong> TPE (soit 2 TND / dossier / mois).</p>
+          </div>
+
+          <div class="card ink">
+            <h2>Pré-requis terrain</h2>
+            <ul class="clean">
+              <li>HTTPS + proxy + sauvegarde externe de l'empreinte d'audit</li>
+              <li>Validation hébergement &amp; données (loi 2004-63 / INPDP)</li>
+              <li>Import CSV vers le logiciel comptable du cabinet</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <footer class="slide-foot">
+        <span>Mizan Dossier · ميزان — « L'IA lit et rédige · le code vérifie · le comptable décide »</span>
+        <span>Merci pour votre attention</span>
+      </footer>
+    </section>
+
+  </main>
+
+  <div class="hud" aria-label="Navigation">
+    <button type="button" id="prevBtn" title="Slide précédente (←)">←</button>
+    <span id="counter">1 / 7</span>
+    <button type="button" id="nextBtn" title="Slide suivante (→)">→</button>
+    <button type="button" id="printBtn" title="Imprimer / Exporter en PDF (Ctrl+P)">PDF</button>
+  </div>
+
+  <script>
+    (function () {
+      const slides = Array.from(document.querySelectorAll(".slide"));
+      const counter = document.getElementById("counter");
+      const prevBtn = document.getElementById("prevBtn");
+      const nextBtn = document.getElementById("nextBtn");
+      const printBtn = document.getElementById("printBtn");
+      let current = 0;
+
+      function show(index) {
+        current = Math.max(0, Math.min(slides.length - 1, index));
+        slides.forEach((s, i) => s.classList.toggle("active", i === current));
+        counter.textContent = (current + 1) + " / " + slides.length;
+      }
+
+      prevBtn.addEventListener("click", () => show(current - 1));
+      nextBtn.addEventListener("click", () => show(current + 1));
+      printBtn.addEventListener("click", () => window.print());
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
+          e.preventDefault();
+          show(current + 1);
+        } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+          e.preventDefault();
+          show(current - 1);
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          show(0);
+        } else if (e.key === "End") {
+          e.preventDefault();
+          show(slides.length - 1);
+        } else if ((e.key === "p" || e.key === "P") && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          window.print();
+        }
+      });
+
+      show(0);
+    })();
+  </script>
+</body>
+</html>
