@@ -73,6 +73,20 @@
     <div class="state state-warn" role="alert"><span class="state-icon" aria-hidden="true">✋</span>
       <div><strong>{{ t('manual_title', lang) }}</strong>{% if c.status_reason %} — {{ c.status_reason }}{% endif %}<br>{{ t('manual_text', lang) }}</div></div>
   {% endif %}
+  {% for v in r.versions if v.to_confirm %}
+    <form method="post" action="/cabinet/cases/{{ c.id }}/documents/{{ v.new.id }}/confirm-version" class="state state-warn vtop" id="vtop-{{ v.new.id }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <span class="state-icon" aria-hidden="true">⇄</span>
+      <div><strong>{{ t('version_to_confirm', lang) }}</strong> — « {{ v.old_label }} » / « {{ v.new_label }} » ·
+        <a href="#version-{{ v.new.id }}">{{ t('version_see', lang) }}</a>
+        <div class="inline-field">
+          <label for="hv{{ v.new.id }}" class="sr-only">{{ t('correct_reason', lang) }}</label>
+          <input id="hv{{ v.new.id }}" type="text" name="reason" required minlength="3" dir="auto" autocomplete="off"
+                 placeholder="{{ t('correct_reason', lang) }} — {{ t('version_reason_ph', lang) }}">
+          <button class="btn btn-ok" type="submit" {{ 'disabled' if c.status == 'analyzing' or not can_confirm }}>✓ {{ t('version_confirm', lang, name=v.new_label) }}</button>
+        </div></div>
+    </form>
+  {% endfor %}
   {% if r.is_stub %}
     <div class="state state-warn"><span class="state-icon" aria-hidden="true">⚠</span>
       <div><strong>{{ t('stub_title', lang) }}</strong> — {{ t('stub_text', lang) }}</div></div>
@@ -82,9 +96,10 @@
     <form method="post" action="/cabinet/cases/{{ c.id }}/analyze"><input type="hidden" name="csrf_token" value="{{ csrf }}">
       <button class="btn btn-ghost" type="submit" {{ 'disabled' if c.status == 'analyzing' }}>↻ {{ t('analyze', lang) }}</button></form>
     <form method="post" action="/cabinet/cases/{{ c.id }}/export"><input type="hidden" name="csrf_token" value="{{ csrf }}">
-      <button class="btn btn-ghost" type="submit" {{ 'disabled' if k.justified == 0 }}>⇩ {{ t('export', lang) }}</button></form>
+      <button class="btn btn-ghost" type="submit" {{ 'disabled' if k.justified == 0 or export_block }}>⇩ {{ t('export', lang) }}</button></form>
     <a class="btn btn-ghost" href="/cabinet/cases/{{ c.id }}/audit">🔒 {{ t('audit', lang) }}</a>
   </div>
+  {% if export_block %}<p class="small export-block" role="note">⊘ {{ export_block }}</p>{% endif %}
 </section>
 
 <div class="review-grid">

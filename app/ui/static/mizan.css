@@ -355,3 +355,9 @@ li.hl-journal_open { border-inline-start: 4px solid var(--warn); padding-inline-
 li.hl-rejection { border-inline-start: 4px solid var(--info); padding-inline-start: .5rem; }
 .rejected-why { margin: .3rem 0; }
 @media (max-width: 800px) { .vpreviews { grid-template-columns: 1fr; } }
+
+/* ---------- v1.8: version decision at the top; export blocked reason ---------- */
+.vtop { margin-top: .6rem; }
+.vtop .inline-field { margin-top: .4rem; display: flex; flex-wrap: wrap; gap: .5rem; }
+.vtop input[type="text"] { flex: 1 1 18rem; min-width: 0; }
+.export-block { color: var(--bad); font-weight: 700; margin: .4rem 0 0; }

@@ -600,9 +600,6 @@ def test_confirm_version_calls_b_with_reason_then_restarts(clients, db, seeded, 
     case, old, new = _two_active_versions(db, seeded)
     expert = clients["expert"][0]
     url = f"/cabinet/cases/{case.id}/documents/{new.id}/confirm-version"
-    html = expert.get(f"/cabinet/cases/{case.id}").text
-    r = expert.post(url, data={"csrf_token": _form_token(html), "reason": "Rectificatif du fournisseur"})
-    assert "pas encore disponible" in r.text                     # B's function not merged: nothing happens
     calls = []
 
     def confirm(db_, user, case_, keep_doc_id, reason):
@@ -622,6 +619,30 @@ def test_confirm_version_calls_b_with_reason_then_restarts(clients, db, seeded, 
     card = r.text[r.text.index(f'id="version-{new.id}"'):]
     assert "<s>Facture_A-103_Cap.pdf</s> — remplacée par décision du cabinet" in card     # old stays visible
     assert "Confirmer A-103-R" not in card
+
+
+def test_confirm_version_with_b_real_function_end_to_end(clients, db, seeded, monkeypatch):
+    """No fake: 7nech's confirm_version keeps A-103-R, A-103 becomes superseded « Écartée par décision du cabinet »."""
+    from app.core.models import DocStatus
+    case, old, new = _two_active_versions(db, seeded)
+    jobs = _no_agent(monkeypatch)
+    expert = clients["expert"][0]
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    assert "Confirmer A-103-R comme version retenue" in html
+    r = expert.post(f"/cabinet/cases/{case.id}/documents/{new.id}/confirm-version",
+                    data={"csrf_token": _form_token(html), "reason": "Rectificatif du fournisseur"})
+    db.refresh(case)
+    db.refresh(old)
+    assert old.status == DocStatus.SUPERSEDED and old.status_reason.startswith("Écartée par décision du cabinet")
+    assert jobs == [(case.id, case.revision)] and "Analyse relancée" in r.text
+    card = r.text[r.text.index(f'id="version-{new.id}"'):]
+    assert "remplacée par décision du cabinet" in card and "Confirmer A-103-R" not in card
+    # twice -> B's 409, said in words, nothing restarted
+    case.status = "manual_review"
+    db.commit()
+    r = expert.post(f"/cabinet/cases/{case.id}/documents/{new.id}/confirm-version",
+                    data={"csrf_token": _form_token(html), "reason": "encore"})
+    assert "Aucune version à confirmer" in r.text and len(jobs) == 1
 
 
 def test_confirm_version_of_another_case_is_404(clients, db, seeded, monkeypatch):
@@ -822,3 +843,48 @@ def test_v17_step_names_translated():
     assert tool_label("attente_cabinet", "fr").startswith("En attente d'une action du cabinet")
     assert tool_label("cout_modele", "fr").startswith("Coût du modèle")
     assert tool_label("motif_refus", "ar") and "Tool" not in tool_label("motif_refus", "en")
+
+
+# ---- v1.8: real functions of 7nech -------------------------------------------------------------------------
+def test_version_to_confirm_is_decided_from_the_top_of_the_page(clients, db, seeded):
+    case, _old, new = _two_active_versions(db, seeded)
+    html = clients["expert"][0].get(f"/cabinet/cases/{case.id}").text
+    hero = html[:html.index('class="review-grid"')]                      # the hero card, before any table
+    assert f'action="/cabinet/cases/{case.id}/documents/{new.id}/confirm-version"' in hero
+    assert "Confirmer A-103-R comme version retenue" in hero and 'name="reason" required' in hero
+    assert f'href="#version-{new.id}"' in hero
+
+
+def test_export_blocked_is_shown_as_is(clients, db, seeded, monkeypatch):
+    from app.dossiers import service
+    case = build_demo_case(db, seeded["users"]["sami"])
+    expert = clients["expert"][0]
+    why = "Export bloqué : la synthèse approuvée porte sur une version antérieure du dossier"
+    monkeypatch.setattr(service, "export_allowed", lambda db_, case_: (False, why))
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    assert re.search(r'<button class="btn btn-ghost" type="submit" disabled>⇩ Préparer', html) and f"⊘ {why}" in html
+    r = expert.post(f"/cabinet/cases/{case.id}/export", data={"csrf_token": _form_token(html)})
+    assert re.search(r'class="flash error"[^>]*>⚠ ' + why, r.text)
+    pid = re.search(r'/proposals/(\d+)"', html).group(1)
+    h = re.search(r'name="seen_content_hash" value="([0-9a-f]+)"', html).group(1)
+
+    def blocked(*a, **kw):
+        raise service.Conflict(why + " (révision 9)")
+    monkeypatch.setattr(service, "decide", blocked)
+    r = expert.post(f"/cabinet/cases/{case.id}/proposals/{pid}",
+                    data={"csrf_token": _form_token(html), "seen_content_hash": h, "action": "approve"})
+    assert re.search(r'class="flash error"[^>]*>⚠ ' + why + r" \(révision 9\)", r.text) and "flash stale" not in r.text
+
+
+def test_closed_case_keeps_the_upload_form_open(clients, db, seeded):
+    case = build_demo_case(db, seeded["users"]["sami"])
+    case.status = "done"
+    db.commit()
+    page = clients["sami"][0].get(f"/client/cases/{case.id}").text
+    assert f'action="/client/cases/{case.id}/documents"' in page and "le cabinet rouvrira le dossier" in page
+
+
+def test_bilel_rejection_step_name():
+    from app.ui.review import _highlight
+    assert _highlight("refus_precedent", "L'expert a refusé : « trop long »") == "rejection"
+    assert "motif de refus" in tool_label("refus_precedent", "fr")

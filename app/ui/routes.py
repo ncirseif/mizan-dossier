@@ -197,8 +197,11 @@ def cabinet_case(case_id: int, request: Request, user: User | None = Depends(cur
     exports = list(db.execute(select(Export).where(Export.case_id == case.id).order_by(Export.id.desc())).scalars())
     rejected = dict(db.execute(select(Decision.proposal_id, Decision.reason).join(Proposal, Proposal.id == Decision.proposal_id)
                                .where(Proposal.case_id == case.id, Decision.action == "reject")).all())
+    allowed = _b("export_allowed")
+    export_block = None if allowed is None else allowed(db, case)[1]
     return render(request, "cabinet_case.html", user, view=view, r=review, exports=exports,
-                  reject_reasons=rejected, can_confirm=_b("confirm_version") is not None)
+                  reject_reasons=rejected, can_confirm=_b("confirm_version") is not None,
+                  export_block=export_block)
 
 
 def _int_param(request: Request, name: str) -> int | None:
@@ -248,7 +251,10 @@ def cabinet_decide(case_id: int, proposal_id: int, request: Request, background:
                   if out.export_id else t("fl_decided", lang))
     except HTTPException as e:
         db.refresh(case)
-        if e.status_code == 409 and (case.status == "analyzing" or "en cours" in str(e.detail).lower()):
+        if e.status_code == 409 and str(e.detail).startswith("Export bloqué"):
+            # B: a piece arrived after the approved summary; said as is, it is not a stale proposal
+            flash(request, "error", str(e.detail))
+        elif e.status_code == 409 and (case.status == "analyzing" or "en cours" in str(e.detail).lower()):
             # the agent is still working on this case: nothing decided, try again when it is done
             flash(request, "error", t("fl_wait_analysis", _lang(request, user)))
         elif e.status_code == 409:
@@ -495,6 +501,11 @@ def cabinet_prepare_export(case_id: int, request: Request, user: User | None = D
                            db: Session = Depends(get_db)):
     user = need(user, Role.ACCOUNTANT)
     case = load_case_for(user, case_id, db)
+    allowed = _b("export_allowed")
+    ok, why = allowed(db, case) if allowed else (True, None)
+    if not ok:
+        flash(request, "error", why)
+        return RedirectResponse(f"/cabinet/cases/{case_id}", status_code=303)
     view = service.build_case_view(db, user, case)
     n = view.case.counters.justified
     service.create_proposal(db, case, ProposalKind.EXPORT, subject=f"Export comptable — dossier {case.id}",

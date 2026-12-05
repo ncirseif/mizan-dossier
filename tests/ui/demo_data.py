@@ -14,7 +14,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from app.core.models import AgentStep, BankLine, Case, CaseStatus, DocStatus, ExtractedField, ProposalKind, User
+from app.core.models import AgentStep, BankLine, Case, CaseStatus, ExtractedField, ProposalKind, User
 from app.dossiers import checks, service
 
 DEMO = Path(__file__).resolve().parents[2] / "demo"
@@ -103,11 +103,13 @@ def build_demo_case(db: Session, client_user: User, stage: int = 1) -> Case:
     a102 = _upload(db, client_user, case, INVOICES["A-102"]["file"])
     a103r = _upload(db, client_user, case, INVOICES["A-103-R"]["file"])
     db.refresh(case)
-    old = db.get(type(a103), a103.id)
-    old.status, old.status_reason = DocStatus.SUPERSEDED, "Remplacée par la facture rectificative A-103-R"
-    db.get(type(a103r), a103r.id).replaces_id = a103.id
     _fields(db, case, a102.id, "A-102")
     _fields(db, case, a103r.id, "A-103-R")
+    db.commit()
+    # since v1.8 the cabinet decides which version is kept (B's real function: A-103 -> superseded, revision +1)
+    expert = db.query(User).filter(User.role == "accountant").first()
+    service.confirm_version(db, expert, case, a103r.id, "Rectificatif vérifié")
+    db.refresh(case)
     _analysis(db, case, lines, {0: a101.id, 1: a102.id, 2: a103r.id}, docs=[a102.id, a103r.id])
     service.create_proposal(db, case, ProposalKind.SUMMARY, "Novembre 2026 : dossier complet",
                             "Bonjour,\n\nLes 3 paiements fournisseurs de novembre sont justifiés. "
