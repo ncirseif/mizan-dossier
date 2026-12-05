@@ -26,18 +26,20 @@ class FakeModel:
         self.period = period
         self.calls = 0
         self.tool_turns: list[list[str]] = []
+        self.offered: list[list[str]] = []   # tool names offered to the model at each turn
         self._n = 0
 
     def _id(self) -> str:
         self._n += 1
         return f"fake_{self._n}"
 
-    def __call__(self, system, messages, tools, max_tokens, transport=None, model=None, json_mode=False):
+    def __call__(self, system, messages, tools, max_tokens, transport=None, model=None, json_mode=False, **kw):
         self.calls += 1
         if self.mode == "down" or (self.mode == "down_in_loop" and tools):
             raise llm.LLMUnavailable("Modèle injoignable (test) : vérifiez le réseau / Ollama")
         if not tools:
             return self._extract(messages)
+        self.offered.append([t["name"] for t in tools])
         calls = self._decide(messages)
         self.tool_turns.append([c.name for c in calls])
         return LLMResponse(text="Je choisis l'étape suivante d'après la dernière observation.", tool_calls=calls,
@@ -82,6 +84,9 @@ class FakeModel:
                     continue
                 c = d.get("candidats") or []
                 doc = c[0]["document_id"] if c and c[0]["score"] >= 60 else 0
+                if self.mode == "wrong_pick":  # seen with the real qwen3:8b: same invoice for every debit
+                    self.first_doc = getattr(self, "first_doc", None) or doc or None
+                    doc = self.first_doc or 0
                 out.append(ToolCall(self._id(), "link", {"bank_line_id": d["id"], "document_id": doc,
                                                           "reason": "meilleur candidat" if doc else "aucune facture"}))
             return out or [ToolCall(self._id(), "get_alerts", {})]
@@ -91,12 +96,11 @@ class FakeModel:
             nxt = last["proposition_attendue"]
             if nxt == "link":
                 return [ToolCall(self._id(), "list_bank_lines", {})]
-            facts = "\n".join(last["alertes"])
+            intro = "Après analyse de votre relevé, voici le point sur votre dossier."
             if self.mode == "bad_amounts":
-                facts += "\n- Montant inventé : 999 999,000 TND (facture Z-999)"
-            body = f"Bonjour,\n\nVoici le point sur votre dossier :\n{facts}\n\nCordialement,\nLe cabinet"
+                intro += " Merci de régler aussi 999 999,000 TND (facture Z-999)."
             subject = "Pièces à compléter" if nxt == "propose_reminder" else "Votre dossier est complet"
-            return [ToolCall(self._id(), nxt, {"subject": subject, "body": body})]
+            return [ToolCall(self._id(), nxt, {"subject": subject, "intro": intro})]
         return [ToolCall(self._id(), "get_alerts", {})]
 
 

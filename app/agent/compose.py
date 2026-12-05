@@ -243,14 +243,48 @@ def _t(lang: str, fr: str, en: str, ar: str) -> str:
     return {"en": en, "ar": ar}.get(lang, fr)
 
 
-def template_reminder(f: Facts) -> tuple[str, str]:
+_GREETING = re.compile(r"^\s*(bonjour|hello|dear|cher|chère|السلام)", re.I)
+
+
+def _opening(L: str, intro: str | None, default: str) -> list[str]:
+    """Greeting + intro. `intro` = the model's 1-2 sentences (already verified); else the default sentence."""
+    if intro and _GREETING.match(intro):
+        return [intro.strip(), ""]
+    return [_t(L, "Bonjour,", "Hello,", "السلام عليكم،"), "", (intro or default).strip(), ""]
+
+
+def verify_intro(f: Facts, subject: str, intro: str) -> list[str]:
+    """Hybrid message: the model writes only subject + intro, code inserts every fact. The intro may quote a
+    figure / date / invoice number only if it exists in the facts, and must not contain placeholders."""
+    text = f"{subject}\n{intro}"
+    problems = []
+    if not subject.strip() or len(intro.strip()) < 15:
+        problems.append("objet ou introduction vide")
+    if len(intro) > 600:
+        problems.append("introduction trop longue")
+    if re.search(r"\[[^\]\n]{2,40}\]|<[^>\n]{2,40}>|\{[^}\n]{2,40}\}", text):
+        problems.append("espace réservé laissé dans le texte (ex. [Nom])")
+    unknown = _money_in(text) - f.allowed_amounts
+    if unknown:
+        problems.append("montant(s) absent(s) des faits : " + ", ".join(format_tnd(x) for x in sorted(unknown)))
+    bad_dates = set(DATE_IN_TEXT.findall(text)) - f.known_dates
+    if bad_dates:
+        problems.append("date(s) inconnue(s) : " + ", ".join(sorted(bad_dates)))
+    bad_numbers = set(NUMBER_IN_TEXT.findall(text)) - f.known_numbers
+    if bad_numbers:
+        problems.append("numéro(s) de facture inventé(s) : " + ", ".join(sorted(bad_numbers)))
+    if any(it.kind == "review" for it in f.items) and re.search(r"rattach|associ", intro, re.I):
+        problems.append("l'introduction affirme un rattachement alors que le choix revient au client")
+    return problems
+
+
+def template_reminder(f: Facts, intro: str | None = None, subject: str | None = None) -> tuple[str, str]:
     L = f.lang
     per = _period_label(f.period, L)
-    subj = _t(L, f"Pièces à compléter {per}", f"Documents needed {per}", f"وثائق ناقصة {per}")
-    parts = [_t(L, "Bonjour,", "Hello,", "السلام عليكم،"), "",
-             _t(L, f"Après analyse de votre relevé bancaire {per}, nous avons besoin des éléments suivants :",
-                f"After reviewing your bank statement {per}, we need the following:",
-                f"بعد مراجعة كشف حسابكم البنكي {per}، نحتاج إلى ما يلي:"), ""]
+    subj = subject or _t(L, f"Pièces à compléter {per}", f"Documents needed {per}", f"وثائق ناقصة {per}")
+    parts = _opening(L, intro, _t(L, f"Après analyse de votre relevé bancaire {per}, nous avons besoin des éléments suivants :",
+                                  f"After reviewing your bank statement {per}, we need the following:",
+                                  f"بعد مراجعة كشف حسابكم البنكي {per}، نحتاج إلى ما يلي:"))
     tnd = " TND"
     for it in f.items:
         amt = format_tnd(it.debit) + tnd if it.debit is not None else ""
@@ -287,12 +321,12 @@ def template_reminder(f: Facts) -> tuple[str, str]:
     return subj, "\n".join(parts)
 
 
-def template_summary(f: Facts) -> tuple[str, str]:
+def template_summary(f: Facts, intro: str | None = None, subject: str | None = None) -> tuple[str, str]:
     L = f.lang
     per = _period_label(f.period, L)
     t = f.totals
-    subj = _t(L, f"Votre dossier {per} est complet", f"Your file {per} is complete", f"ملفكم {per} مكتمل")
-    body = [_t(L, "Bonjour,", "Hello,", "السلام عليكم،"), "",
+    subj = subject or _t(L, f"Votre dossier {per} est complet", f"Your file {per} is complete", f"ملفكم {per} مكتمل")
+    body = (_opening(L, intro, "") if intro else [_t(L, "Bonjour,", "Hello,", "السلام عليكم،"), ""]) + [
             _t(L, f"Votre dossier {per} est complet : {f.justified} débit(s) justifié(s) par vos factures.",
                f"Your file {per} is complete: {f.justified} debit(s) matched with your invoices.",
                f"ملفكم {per} مكتمل: {f.justified} عملية خصم مبررة بفواتيركم."),

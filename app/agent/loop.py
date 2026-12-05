@@ -51,7 +51,7 @@ Règles :
 - Tu ne peux qu'analyser et PROPOSER. Tu n'envoies rien : un comptable valide chaque message.
 - Les montants, contrôles et statuts viennent des outils. N'invente aucun chiffre, aucune date, aucun numéro de facture.
 Méthode : 1) understand_request 2) list_bank_lines 3) link pour CHAQUE débit, tous dans la même réponse (choisis la facture parmi les candidats, ou 0 si aucune) 4) get_alerts 5) UNE proposition : propose_reminder s'il reste des alertes, sinon propose_summary ; propose_clarification seulement si la période est ambiguë.
-Message au client : poli, court, dans la langue du dossier, cite pour chaque problème la date, le libellé et le montant exact donnés par get_alerts.
+Message au client : tu écris l'objet et 1 à 2 phrases d'introduction polies, dans la langue du dossier, sans aucun chiffre ni signature ; le code ajoute lui-même la liste exacte des problèmes (dates, libellés, montants) et la formule finale.
 Réponds uniquement par des appels d'outils. /no_think"""
 
 
@@ -74,10 +74,12 @@ TOOLS = [
           {"bank_line_id": _ID, "document_id": {"type": "integer", "description": "id de la facture, 0 si aucune"},
            "reason": {"type": "string", "description": "une phrase courte"}}, ["bank_line_id", "document_id"]),
     _tool("get_alerts", "Problèmes restants (pièces manquantes, écarts, pièces illisibles) avec les faits exacts."),
-    _tool("propose_reminder", "Propose UNE relance groupée au client (validée ensuite par le comptable).",
-          {"subject": _TEXT, "body": _TEXT}, ["subject", "body"]),
-    _tool("propose_summary", "Propose la synthèse finale au client quand il ne reste aucune alerte.",
-          {"subject": _TEXT, "body": _TEXT}, ["subject", "body"]),
+    _tool("propose_reminder", "Propose UNE relance groupée au client (validée ensuite par le comptable). "
+          "Écris l'objet et 1 à 2 phrases d'introduction ; le code ajoute la liste exacte des problèmes.",
+          {"subject": _TEXT, "intro": _TEXT}, ["subject", "intro"]),
+    _tool("propose_summary", "Propose la synthèse finale au client quand il ne reste aucune alerte. "
+          "Écris l'objet et 1 à 2 phrases d'introduction ; le code ajoute les totaux exacts.",
+          {"subject": _TEXT, "intro": _TEXT}, ["subject", "intro"]),
     _tool("propose_clarification", "Propose une question au client si la période est ambiguë.",
           {"subject": _TEXT, "body": _TEXT}, ["subject", "body"]),
 ]
@@ -214,12 +216,14 @@ class AgentRun:
         masked: dict[int, list[str]] = {}
         vision = extract.vision_model()
         client_mf = self.case.client.matricule_fiscal if self.case.client else None
+        asked: dict[int, list[str]] = {}
         for rd in todo:
             if rd.kind == "pdf":
                 parsed[rd.doc.id] = extract.parse_invoice(rd.pages, client_mf)
                 masked[rd.doc.id] = [self.masker.mask(guard.neutralize(p)) for p in rd.pages]
-                jobs.append((rd, extract.model_input_for_pages(masked[rd.doc.id]), None,
-                             extract.fields_for_model(parsed[rd.doc.id])))
+                asked[rd.doc.id] = extract.fields_for_model(parsed[rd.doc.id], rd.pages)
+                if asked[rd.doc.id]:  # parser confirmed everything -> no model call for this invoice
+                    jobs.append((rd, extract.model_input_for_pages(masked[rd.doc.id]), None, asked[rd.doc.id]))
             elif vision:
                 parsed[rd.doc.id] = {}
                 jobs.append((rd, extract.photo_content(rd.image), vision, None))
@@ -267,9 +271,12 @@ class AgentRun:
             else:
                 values = extract.merge(parsed[rd.doc.id], data, rd.pages, masked.get(rd.doc.id))
                 if data is not None:
-                    mode = f"parseur + IA · {latency:.1f} s" + (f" ({calls} appels)" if calls > 1 else "")
+                    mode = (f"parseur + IA pour {', '.join(asked.get(rd.doc.id) or ['tout'])} · {latency:.1f} s"
+                            + (f" ({calls} appels)" if calls > 1 else ""))
                 elif calls:
                     mode = "parseur seul (réponse IA invalide 2 fois)"
+                elif rd.kind == "pdf" and not asked.get(rd.doc.id):
+                    mode = "parseur seul : tous les champs confirmés, aucun appel IA nécessaire"
                 else:
                     mode = "parseur seul (" + ("modèle indisponible" if self.llm_down else "pas d'appel IA") + ")"
             n = extract.save_fields(self.db, self.case, rd.doc, values)
@@ -376,7 +383,7 @@ class AgentRun:
         cands, amb = matching.rank(self.db, self.case, bl, self.used_docs)
         out = [{"document_id": c.inv.document_id, "fournisseur": c.inv.supplier, "numero": c.inv.number,
                 "net_a_payer": format_tnd(c.inv.payable) if c.inv.payable is not None else None, "score": c.score}
-               for c in cands[:k] if c.score >= 30]
+               for c in cands if c.amount_ok or c.label_score >= matching.PLAUSIBLE_LABEL][:k]
         return out
 
     def t_list_bank_lines(self, a: dict):
@@ -419,12 +426,15 @@ class AgentRun:
     def t_find_candidates(self, a: dict):
         bl = self._line(a)
         cands, amb = matching.rank(self.db, self.case, bl, self.used_docs)
-        top = [c.public() for c in cands[:3]]
+        top = [c.public() for c in cands if c.amount_ok or c.label_score >= matching.PLAUSIBLE_LABEL][:3]
         obs = {"bank_line_id": bl.id, "candidats": top, "ambigu": amb}
+        if not top:
+            obs["action"] = f"aucune facture plausible : appelle link(bank_line_id={bl.id}, document_id=0)"
         if amb:
             obs["note"] = "plusieurs factures correspondent exactement : le code mettra la ligne en revue humaine"
-        best = f"meilleur : {top[0]['numero']} ({top[0]['score']}/100)" if top else "aucun candidat"
-        return obs, f"Ligne {bl.row_index} « {bl.label} » : {len(cands)} candidat(s), {best}" + (" — AMBIGU" if amb else "")
+        best = f"meilleur : {top[0]['numero']} ({top[0]['score']}/100)" if top else "aucune facture plausible"
+        return obs, f"Ligne {bl.row_index} « {bl.label} » : {len(top)} candidat(s) plausible(s), {best}" + (
+            " — AMBIGU" if amb else "")
 
     def _review_link(self, bl: BankLine, cands: list[matching.Candidate], note: str = "") -> Link:
         nums = [c.inv.number or c.inv.name for c in cands if c.amount_ok][:4]
@@ -451,8 +461,17 @@ class AgentRun:
             if d.status != DocStatus.ACTIVE:
                 raise ToolError(f"pièce « {d.original_name} » non retenue ({d.status}) : choisis la version retenue")
             if doc_id in self.used_docs and self.used_docs[doc_id] != bl.id:
-                raise ToolError(f"facture déjà rattachée à la ligne {self.used_docs[doc_id]}")
+                other = self.db.get(BankLine, self.used_docs[doc_id])
+                raise ToolError(f"facture déjà rattachée au débit bank_line_id={other.id} « {other.label} »")
         cands, amb = matching.rank(self.db, self.case, bl, self.used_docs)
+        if doc_id is not None and not by_rule and not amb:
+            # the model CHOOSES, the code checks the choice is plausible: same amount, or the supplier
+            # clearly matches the bank label (a wrong amount is then reported as a conflict, not hidden)
+            c = next((c for c in cands if c.inv.document_id == doc_id), None)
+            if c is None or not (c.amount_ok or c.label_score >= matching.PLAUSIBLE_LABEL):
+                why = f"score {c.score}/100, ni le montant ni le fournisseur ne correspondent" if c else "non candidate"
+                raise ToolError(f"facture peu plausible pour ce débit ({why}) : choisis un candidat plausible "
+                                "ou document_id=0 si aucune facture ne correspond")
         if amb:
             chosen = next((c.inv.number for c in cands if c.inv.document_id == doc_id), None)
             return self._review_link(bl, cands, f"le modèle proposait {chosen}" if chosen and not by_rule else "")
@@ -511,15 +530,28 @@ class AgentRun:
             raise ToolError("aucune alerte : utilise propose_summary")
         if kind == ProposalKind.SUMMARY and facts.has_problems:
             raise ToolError(f"il reste {len(facts.items)} alerte(s) : utilise propose_reminder")
-        subject, body = str(a.get("subject") or "").strip(), str(a.get("body") or "").strip()
+        subject = str(a.get("subject") or "").strip()[:150]
         if kind == ProposalKind.CLARIFICATION:
+            body = str(a.get("body") or a.get("intro") or "").strip()
             facts.required_amounts = lambda: set()  # noqa: E731 — a question quotes no figure
-        problems = compose.verify(facts, subject, body)
-        if problems or not subject:
-            subject, body = self._template(kind, facts)
-            origin = "gabarit (texte du modèle rejeté : " + "; ".join(problems or ["objet vide"])[:300] + ")"
+            problems = compose.verify(facts, subject, body)
+            if problems or not subject:
+                subject, body = self._template(kind, facts)
+                origin = "gabarit (texte du modèle rejeté : " + "; ".join(problems or ["objet vide"])[:300] + ")"
+            else:
+                origin = "rédigé par le modèle, vérifié par le code"
         else:
-            origin = "rédigé par le modèle, chiffres vérifiés par le code"
+            # HYBRID: the model writes subject + intro; the code inserts every fact (dates, labels, amounts,
+            # differences) and the closing. No figure reaches the client without coming from the code.
+            intro = str(a.get("intro") or a.get("body") or "").strip()
+            problems = compose.verify_intro(facts, subject, intro)
+            if problems:
+                subject, body = self._template(kind, facts)
+                origin = "gabarit (introduction du modèle rejetée : " + "; ".join(problems)[:300] + ")"
+            else:
+                tpl = compose.template_reminder if kind == ProposalKind.REMINDER else compose.template_summary
+                subject, body = tpl(facts, intro=intro, subject=subject)
+                origin = "objet et introduction rédigés par le modèle, faits insérés et vérifiés par le code"
         p = create_proposal(self.db, self.case, kind, subject, body, revision=self.revision)
         self.proposal_ids.append(p.id)
         return ({"ok": True, "proposition": p.id, "statut": "en attente de validation par le comptable"},
@@ -563,6 +595,24 @@ class AgentRun:
         return json.dumps(obs, ensure_ascii=False, default=str), ok
 
     # ---- 2. the loop -----------------------------------------------------------------------------
+    def offered_tools(self) -> list[dict]:
+        """Action masking: the CODE decides which proposal the model may write, and only once every debit is
+        linked. A small model then never spends 15 s drafting a message that would be refused.
+        (_propose() still enforces the same rule if a model calls a tool it was not offered.)"""
+        if self.period_ambiguous:
+            allowed = {"propose_clarification"}
+        elif self.intent is None or self.unlinked():
+            allowed = set()
+        else:
+            allowed = {"propose_reminder" if self.facts().has_problems else "propose_summary"}
+        if allowed and allowed != getattr(self, "_announced", None):
+            self._announced = allowed
+            self.trace("actions_ouvertes", {"outils": sorted(allowed)},
+                       "Toutes les lignes sont traitées : le code ouvre " + ", ".join(sorted(allowed))
+                       if not self.period_ambiguous else "Période ambiguë : le code n'ouvre que propose_clarification",
+                       "Le code décide quelle proposition est permise ; le modèle la rédige")
+        return [t for t in TOOLS if not t["name"].startswith("propose_") or t["name"] in allowed]
+
     def loop(self) -> None:
         deadline = time.monotonic() + settings.agent_timeout_s
         messages: list[dict] = [{"role": "user", "content": self.opening()}]
@@ -578,8 +628,8 @@ class AgentRun:
                 self.stop_reason = "le modèle est sorti du cadre deux fois (outil inconnu ou réponse invalide)"
                 return
             self.before_model_call()
-            res = safe_chat(self.masker, system=SYSTEM, messages=messages, tools=TOOLS, case_id=self.case.id,
-                            max_tokens=1500)
+            res = safe_chat(self.masker, system=SYSTEM, messages=messages, tools=self.offered_tools(),
+                            case_id=self.case.id, max_tokens=700)
             self.turns += 1
             self.llm_used = True
             rationale = re.sub(r"\s+", " ", res.text or "").strip()[:300] or None

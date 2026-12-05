@@ -107,6 +107,33 @@ def test_scenario_reminder_then_summary(db, seeded, monkeypatch):
     assert db.execute(select(func.count(Decision.id))).scalar_one() == 0
 
 
+def test_code_opens_only_the_allowed_proposal_once_every_line_is_linked(db, seeded, monkeypatch):
+    fake = install_fake_model(monkeypatch)
+    case = make_case(db, seeded, START)
+    run_analysis(db, case.id, case.revision)
+    db.commit()
+    proposes = [[n for n in names if n.startswith("propose_")] for names in fake.offered]
+    assert proposes[0] == []                       # nothing to propose before linking
+    assert proposes[-1] == ["propose_reminder"]    # alerts -> only the reminder is offered
+    assert any(s.tool == "actions_ouvertes" for s in steps(db, case))
+
+
+def test_implausible_choice_of_the_model_is_refused(db, seeded, monkeypatch):
+    """Real qwen3:8b once linked PRLV SAHEL PAP (239,000) to A-101 (1 191,000, score 27): the code must refuse."""
+    install_fake_model(monkeypatch, mode="wrong_pick")
+    case = make_case(db, seeded, START)
+    out = run_analysis(db, case.id, case.revision)
+    db.commit()
+    tr = steps(db, case)
+    assert any("Refusé" in s.output_summary and ("peu plausible" in s.output_summary or "déjà rattachée" in s.output_summary)
+               for s in tr)
+    lk = links_by_label(db, case)
+    assert lk["VIR ATLAS ATEL"].status == "justified" and lk["PRLV SAHEL PAP"].status == "missing"
+    [p] = pending(db, case)
+    assert "239,000" in p.body and "952,000" not in p.body
+    assert out.ok
+
+
 def test_model_text_with_invented_amount_is_replaced_by_template(db, seeded, monkeypatch):
     install_fake_model(monkeypatch, mode="bad_amounts")
     case = make_case(db, seeded, START)

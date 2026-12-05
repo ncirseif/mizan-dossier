@@ -113,11 +113,17 @@ def _parse_args(raw) -> dict:
         return {"_invalid_json": str(raw)[:500]}
 
 
-def _chat_openai(system, messages, tools, max_tokens, transport=None, model=None, json_mode=False) -> LLMResponse:
+def _chat_openai(system, messages, tools, max_tokens, transport=None, model=None, json_mode=False,
+                 json_schema=None) -> LLMResponse:
     body: dict[str, Any] = {"model": model or settings.llm_model, "messages": _to_openai_messages(system, messages),
                             "temperature": 0, "max_tokens": max_tokens}
     if json_mode and not tools:
-        body["response_format"] = {"type": "json_object"}
+        if json_schema and settings.llm_provider == "ollama":
+            # structured output: the grammar forces exactly the requested keys (short and always valid)
+            body["response_format"] = {"type": "json_schema",
+                                       "json_schema": {"name": "extraction", "schema": json_schema}}
+        else:
+            body["response_format"] = {"type": "json_object"}
     if settings.llm_provider == "ollama":
         # qwen3 "thinks" in hidden tokens by default and Ollama ignores "/no_think" on /v1: this really disables
         # it (measured on an RTX 4050: 8.4 s -> 3.8 s for a short answer). The agent does not need it.
@@ -211,7 +217,7 @@ def _chat_anthropic(system, messages, tools, max_tokens, model=None) -> LLMRespo
 # ---- Public entry point -------------------------------------------------------------------
 def chat(*, system: str, messages: list[dict], tools: list[dict] | None = None,
          case_id: int | None = None, max_tokens: int = 4000, transport=None,
-         model: str | None = None, json_mode: bool = False) -> LLMResponse:
+         model: str | None = None, json_mode: bool = False, json_schema: dict | None = None) -> LLMResponse:
     """One model call in the neutral format (see module docstring). Raises LLMUnavailable.
 
     model: override (e.g. the vision model); json_mode: ask for a bare JSON object (OpenAI-compatible only)."""
@@ -222,7 +228,7 @@ def chat(*, system: str, messages: list[dict], tools: list[dict] | None = None,
         res = _chat_anthropic(system, messages, tools, max_tokens, model=model)
     else:
         res = _chat_openai(system, messages, tools, max_tokens, transport=transport, model=model,
-                           json_mode=json_mode)
+                           json_mode=json_mode, json_schema=json_schema)
     res.latency_s = round(time.monotonic() - t0, 2)
     log.info("llm %s %s %.1fs tools=%s", settings.llm_provider, model or settings.llm_model, res.latency_s,
              [c.name for c in res.tool_calls])

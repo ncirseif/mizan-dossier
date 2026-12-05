@@ -21,6 +21,7 @@ from app.dossiers import checks
 
 TIE_GAP = 10          # two exact-amount candidates closer than this -> ambiguous -> human review
 STRONG = 75           # safety net links automatically only above this score
+PLAUSIBLE_LABEL = 60  # a model's choice is accepted only if amount matches or label ≈ supplier at least this much
 _PREFIX = re.compile(r"\b(?:vir(?:ement)?|prlv|prelevement|prel|cb|carte|chq|cheque|paiement|pmt|achat|ref\S*|"
                      r"sepa|recu|emis|faveur|en|de|du|la|le|les|ste|societe|sarl|suarl|sa|ets)\b")
 
