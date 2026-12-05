@@ -8,32 +8,36 @@
   <script src="/static/mizan.js" defer></script>
 </head>
 <body data-autorefresh="{% block autorefresh %}0{% endblock %}">
+<a class="skip" href="#main">{{ t('skip', lang) }}</a>
 <header class="topbar">
   <a class="brand" href="/">⚖ Mizan<small>ميزان</small></a>
-  <nav>
+  <nav aria-label="Menu">
     {% if user and user.role == 'accountant' %}
       <a href="/cabinet">{{ t('queue', lang) }}</a>
       <a href="/cabinet/sent-data">{{ t('sent_data', lang) }}</a>
     {% elif user %}
       <a href="/client">{{ t('my_files', lang) }}</a>
     {% endif %}
-    <span class="lang">
-      <a href="?lang=fr" class="{{ 'on' if lang=='fr' }}">FR</a>
-      <a href="?lang=ar" class="{{ 'on' if lang=='ar' }}">ع</a>
-      <a href="?lang=en" class="{{ 'on' if lang=='en' }}">EN</a>
+    <span class="lang" role="group" aria-label="{{ t('language', lang) }}">
+      <a href="?lang=fr" lang="fr" class="{{ 'on' if lang=='fr' }}" {% if lang=='fr' %}aria-current="true"{% endif %}>FR</a>
+      <a href="?lang=ar" lang="ar" class="{{ 'on' if lang=='ar' }}" {% if lang=='ar' %}aria-current="true"{% endif %}>ع</a>
+      <a href="?lang=en" lang="en" class="{{ 'on' if lang=='en' }}" {% if lang=='en' %}aria-current="true"{% endif %}>EN</a>
     </span>
-    <a href="#" id="toggle-big" title="Mode projecteur">A+</a>
+    <button type="button" class="btn-top" id="toggle-big" title="{{ t('projector', lang) }}"
+            aria-label="{{ t('projector', lang) }}" aria-pressed="false" hidden>A+</button>
     {% if user %}
       <span class="who">{{ user.display_name }}</span>
       <form class="inline" method="post" action="/logout">
         <input type="hidden" name="csrf_token" value="{{ csrf }}">
-        <button class="btn btn-ghost" type="submit">{{ t('logout', lang) }}</button>
+        <button class="btn-top" type="submit">{{ t('logout', lang) }}</button>
       </form>
     {% endif %}
   </nav>
 </header>
-<main>
-  {% if flash %}<div class="flash {{ flash.kind }}" role="status">{{ flash.text }}</div>{% endif %}
+<main id="main">
+  {% for f in flashes %}<div class="flash {{ f.kind }}" role="{{ 'alert' if f.kind != 'ok' else 'status' }}">
+    {%- if f.kind == 'ok' %}✓ {% elif f.kind == 'stale' %}↻ {% else %}⚠ {% endif %}{{ f.text }}
+    {%- if f.kind == 'stale' %} <a href="">{{ t('reload', lang) }}</a>{% endif %}</div>{% endfor %}
   {% block content %}{% endblock %}
 </main>
 </body>

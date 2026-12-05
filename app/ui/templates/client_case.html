@@ -1,48 +1,65 @@
 {% extends "base.html" %}
-{% block title %}Dossier {{ view.case.id }}{% endblock %}
-{% block autorefresh %}{{ '1' if view.case.client_status == 'received' else '0' }}{% endblock %}
+{% block title %}{{ t('case_no', lang, id=view.case.id) }}{% endblock %}
+{% block autorefresh %}{{ '1' if analyzing else '0' }}{% endblock %}
 {% block content %}
 {% set st = view.case.client_status %}
 <div class="grid-2">
   <div class="stack">
-    <section class="card">
-      <div class="headline">
-        <h2 style="margin:0">Dossier n° {{ view.case.id }} · {{ view.case.period or '—' }}</h2>
-        <span class="badge b-{{ st }}">{{ t('st_' ~ st, lang) }}</span>
-      </div>
-      <p class="muted small">{{ t('your_request', lang) }} : « {{ view.request_text }} »</p>
-      <ol class="small muted">
-        <li>{{ t('st_received', lang) }}</li><li>{{ t('st_waiting_validation', lang) }}</li>
-        <li>{{ t('st_waiting_documents', lang) }}</li><li>{{ t('st_done', lang) }}</li>
+    <section class="card" aria-labelledby="t-case">
+      <h1 id="t-case" class="card-title">{{ t('case_no', lang, id=view.case.id) }} · <span class="num">{{ view.case.period or '—' }}</span></h1>
+      <h2 class="small muted">{{ t('progress', lang) }}</h2>
+      <ol class="stepper">
+        {% for s in steps %}
+        <li class="{{ 'done' if loop.index0 < step_index or st == 'done' else ('now' if loop.index0 == step_index else '') }}"
+            {% if loop.index0 == step_index %}aria-current="step"{% endif %}>
+          {{ t('st_' ~ s, lang) }}{% if loop.index0 == step_index %}<span class="sr-only"> ({{ t('step_now', lang) }})</span>{% endif %}</li>
+        {% endfor %}
       </ol>
+      {% if analyzing %}
+        <div class="state state-info" role="status"><span class="spinner" aria-hidden="true"></span><div>{{ t('client_analyzing', lang) }}</div></div>
+      {% else %}
+        <p class="status-text"><span class="badge b-{{ st }}">{{ t('st_' ~ st, lang) }}</span> {{ t('cs_' ~ st, lang) }}</p>
+      {% endif %}
+      <p class="muted small">{{ t('your_request', lang) }} : « <span dir="auto">{{ view.request_text }}</span> »</p>
     </section>
-    <section class="card">
-      <h2>{{ t('inbox', lang) }}</h2>
-      {% for m in view.messages %}
-        <article class="mail" style="margin-bottom:.75rem"><strong>{{ m.subject }}</strong>
-          <span class="small muted">· {{ m.created_at.strftime('%d/%m/%Y %H:%M') }}</span><div>{{ m.body }}</div></article>
-      {% else %}<p class="muted">{{ t('no_messages', lang) }}</p>{% endfor %}
+    <section class="card" aria-labelledby="t-inbox">
+      <h2 id="t-inbox">✉ {{ t('inbox', lang) }}</h2>
+      {% for m in view.messages|reverse %}
+        <article class="mail">
+          <div class="mail-head"><strong dir="auto">{{ m.subject }}</strong><span class="small muted num">{{ m.created_at.strftime('%d/%m/%Y %H:%M') }}</span></div>
+          <div dir="auto">{{ m.body }}</div></article>
+      {% else %}<p class="empty">{{ t('no_messages', lang) }}</p>{% endfor %}
     </section>
   </div>
   <div class="stack">
-    <section class="card">
-      <h2>{{ t('add_files', lang) }}</h2>
+    <section class="card" aria-labelledby="t-add">
+      <h2 id="t-add">{{ t('add_files', lang) }}</h2>
       {% if st != 'done' %}
       <form method="post" action="/client/cases/{{ view.case.id }}/documents" enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="{{ csrf }}">
-        <input type="file" name="files" multiple required accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx" capture="environment">
-        <div class="actions"><button class="btn btn-primary" type="submit">{{ t('send', lang) }}</button></div>
+        <div class="filepick">
+          <label for="fl" class="sr-only">{{ t('files', lang) }}</label>
+          <input id="fl" type="file" name="files" multiple accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx,application/pdf,image/*,text/csv"
+                 data-list="fl-names" aria-describedby="fl-h">
+          <input id="fl-cam" type="file" name="files" accept="image/*" capture="environment" hidden data-list="fl-names">
+          <button type="button" class="btn btn-ghost camera" data-camera-for="fl-cam">{{ t('take_photo', lang) }}</button>
+          <p class="hint" id="fl-h">{{ t('files_hint', lang) }}</p>
+          <p class="small" id="fl-names" aria-live="polite"></p>
+        </div>
+        <div class="actions"><button class="btn btn-primary btn-lg" type="submit">{{ t('send', lang) }} →</button></div>
       </form>
-      {% endif %}
+      {% else %}<p class="state state-ok">✓ {{ t('closed_note', lang) }}</p>{% endif %}
     </section>
-    <section class="card">
-      <h2>{{ t('documents', lang) }}</h2>
-      <ul>
-      {% for d in view.documents %}
-        <li>{{ d.original_name }} <span class="small muted">({{ d.created_at.strftime('%d/%m %H:%M') }})</span>
-          {% if d.status != 'active' %}<span class="badge b-warn">{{ d.status }}</span>
-          <div class="small muted">{{ d.status_reason or '' }}</div>{% endif %}</li>
-      {% else %}<li class="muted">—</li>{% endfor %}
+    <section class="card" aria-labelledby="t-docs">
+      <h2 id="t-docs">{{ t('documents', lang) }}</h2>
+      <ul class="files-list">
+      {% for d in view.documents %}{% set ds = client_doc_state(d) %}
+        <li><strong dir="auto">{{ d.original_name }}</strong>
+          <span class="small muted">· {{ t('received_on', lang) }} <span class="num">{{ d.created_at.strftime('%d/%m %H:%M') }}</span></span><br>
+          <span class="badge {{ 'b-ok' if ds == 'doc_active' else ('b-bad' if ds in ('doc_unreadable', 'doc_rejected') else 'b-info') }}">{{ t(ds, lang) }}</span>
+          {% if ds == 'doc_unreadable' %}<div class="small">{{ t('unreadable_help', lang) }}</div>
+          {% elif d.status_reason and ds != 'doc_active' %}<div class="small muted">{{ d.status_reason }}</div>{% endif %}</li>
+      {% else %}<li class="empty">—</li>{% endfor %}
       </ul>
     </section>
   </div>

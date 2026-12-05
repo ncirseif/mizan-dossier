@@ -1,46 +1,50 @@
 {% extends "base.html" %}
 {% block title %}{{ t('my_files', lang) }}{% endblock %}
+{% block autorefresh %}{{ '1' if cases|selectattr('status','equalto','analyzing')|list else '0' }}{% endblock %}
 {% block content %}
 <div class="grid-2">
   <div class="stack">
-    <section class="card">
-      <h2>{{ t('new_request', lang) }}</h2>
+    <section class="card" aria-labelledby="t-new">
+      <h1 id="t-new" class="card-title">{{ t('new_request', lang) }}</h1>
       <form method="post" action="/client/cases" enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="{{ csrf }}">
         <label for="rq">{{ t('your_request', lang) }}</label>
-        <textarea id="rq" name="request_text" placeholder="{{ t('request_ph', lang) }}" required></textarea>
+        <textarea id="rq" name="request_text" placeholder="{{ t('request_ph', lang) }}" required dir="auto"></textarea>
         <label for="pd">{{ t('period', lang) }}</label>
-        <input id="pd" type="month" name="period" value="">
+        <input id="pd" type="month" name="period" value="" aria-describedby="pd-h">
+        <p class="hint" id="pd-h">{{ t('period_hint', lang) }}</p>
         <label for="fl">{{ t('files', lang) }}</label>
-        <input id="fl" type="file" name="files" multiple accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx" capture="environment">
-        <div class="actions"><button class="btn btn-primary" type="submit">{{ t('send', lang) }}</button></div>
+        <div class="filepick">
+          <input id="fl" type="file" name="files" multiple accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx,application/pdf,image/*,text/csv"
+                 data-list="fl-names" aria-describedby="fl-h">
+          <input id="fl-cam" class="camera-input" type="file" name="files" accept="image/*" capture="environment" hidden data-list="fl-names">
+          <button type="button" class="btn btn-ghost camera" data-camera-for="fl-cam">{{ t('take_photo', lang) }}</button>
+          <p class="hint" id="fl-h">{{ t('files_hint', lang) }}</p>
+          <p class="small" id="fl-names" aria-live="polite"></p>
+        </div>
+        <div class="actions"><button class="btn btn-primary btn-lg" type="submit">{{ t('send', lang) }} →</button></div>
       </form>
     </section>
-    <section class="card">
-      <h2>{{ t('my_files', lang) }}</h2>
-      <table>
-        <thead><tr><th>#</th><th>{{ t('period', lang) }}</th><th>{{ t('status', lang) }}</th><th></th></tr></thead>
-        <tbody>
+    <section class="card" aria-labelledby="t-files">
+      <h2 id="t-files">{{ t('my_files', lang) }}</h2>
+      <ul class="case-list">
         {% for c in cases %}
-          <tr class="row-link" data-href="/client/cases/{{ c.id }}">
-            <td class="num">{{ c.id }}</td><td>{{ c.period or '—' }}</td>
-            <td><span class="badge b-{{ c.client_status }}">{{ t('st_' ~ c.client_status, lang) }}</span></td>
-            <td><a href="/client/cases/{{ c.id }}">{{ t('open', lang) }}</a></td>
-          </tr>
-        {% else %}<tr><td colspan="4" class="muted">—</td></tr>{% endfor %}
-        </tbody>
-      </table>
+        <li><a href="/client/cases/{{ c.id }}">
+          <span><strong>{{ t('case_no', lang, id=c.id) }}</strong> · <span class="num">{{ c.period or '—' }}</span></span>
+          <span class="badge b-{{ c.client_status }}">{{ t('st_' ~ c.client_status, lang) }}</span></a></li>
+        {% else %}<li class="empty">{{ t('no_cases', lang) }}</li>{% endfor %}
+      </ul>
     </section>
   </div>
-  <section class="card">
-    <h2>{{ t('inbox', lang) }}</h2>
+  <section class="card" aria-labelledby="t-inbox">
+    <h2 id="t-inbox">✉ {{ t('inbox', lang) }}</h2>
     {% for m in inbox %}
-      <article class="mail" style="margin-bottom:.75rem">
-        <strong>{{ m.subject }}</strong> <span class="small muted">· {{ m.created_at.strftime('%d/%m/%Y %H:%M') }}</span>
-        <div>{{ m.body }}</div>
-        <a class="small" href="/client/cases/{{ m.case_id }}">→ {{ t('add_files', lang) }}</a>
+      <article class="mail">
+        <div class="mail-head"><strong dir="auto">{{ m.subject }}</strong><span class="small muted num">{{ m.created_at.strftime('%d/%m/%Y %H:%M') }}</span></div>
+        <div dir="auto">{{ m.body }}</div>
+        <a class="small" href="/client/cases/{{ m.case_id }}">→ {{ t('case_no', lang, id=m.case_id) }} · {{ t('add_files', lang) }}</a>
       </article>
-    {% else %}<p class="muted">{{ t('no_messages', lang) }}</p>{% endfor %}
+    {% else %}<p class="empty">{{ t('no_messages', lang) }}</p>{% endfor %}
   </section>
 </div>
 {% endblock %}

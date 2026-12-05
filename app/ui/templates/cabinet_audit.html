@@ -2,11 +2,13 @@
 {% block title %}{{ t('audit', lang) }}{% endblock %}
 {% block content %}
 <section class="card">
-  <h2>{{ t('audit', lang) }} — dossier {{ case.id }}</h2>
-  {% if chain.ok %}<p class="flash ok">✓ Chaîne d'audit intègre : {{ chain.count }} événements vérifiés (empreinte finale <span class="mono">{{ chain.last_hash[:16] }}</span>)</p>
-  {% else %}<p class="flash error">≠ Chaîne d'audit rompue à l'événement {{ chain.broken_at_seq }} : {{ chain.reason }}</p>{% endif %}
-  <table>
-    <thead><tr><th>#</th><th>Heure (UTC)</th><th>Acteur</th><th>Action</th><th>Entrées</th><th>Résultat</th><th>Empreinte</th></tr></thead>
+  <h1 class="card-title">{{ t('audit', lang) }} — {{ t('case_no', lang, id=case.id) }}</h1>
+  {% if chain.ok %}<p class="flash ok">{{ t('audit_ok', lang, n=chain.count) }} · <span class="mono">{{ chain.last_hash[:16] }}</span></p>
+  {% else %}<p class="flash error">{{ t('audit_broken', lang, seq=chain.broken_at_seq) }} : {{ chain.reason }}</p>{% endif %}
+  <div class="table-wrap">
+  <table class="audit-table">
+    <thead><tr><th scope="col">#</th><th scope="col">{{ t('a_time', lang) }}</th><th scope="col">{{ t('a_actor', lang) }}</th><th scope="col">{{ t('a_action', lang) }}</th>
+      <th scope="col">{{ t('a_inputs', lang) }}</th><th scope="col">{{ t('result', lang) }}</th><th scope="col">{{ t('a_hash', lang) }}</th></tr></thead>
     <tbody>
     {% for e in events %}
       <tr><td class="num">{{ e.seq }}</td><td class="mono">{{ e.ts[11:19] }}</td><td>{{ e.actor }}</td><td><strong>{{ e.action }}</strong></td>
@@ -14,6 +16,7 @@
     {% endfor %}
     </tbody>
   </table>
-  <p><a href="/cabinet/cases/{{ case.id }}">← Retour au dossier</a></p>
+  </div>
+  <p><a href="/cabinet/cases/{{ case.id }}">{{ t('back_case', lang) }}</a></p>
 </section>
 {% endblock %}

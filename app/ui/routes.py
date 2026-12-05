@@ -18,7 +18,7 @@ from app.core.audit import log_event, verify_chain
 from app.core.config import settings
 from app.core.contracts import DecisionIn
 from app.core.db import get_db
-from app.core.models import Event, ProposalKind, Role, User
+from app.core.models import Event, Export, ProposalKind, Role, User
 from app.core.money import format_tnd
 from app.core.security import (
     actor_of,
@@ -29,11 +29,14 @@ from app.core.security import (
 )
 from app.core.storage import UploadRejected
 from app.dossiers import service
-from app.ui.i18n import t
+from app.ui.i18n import t, tool_label, upload_error
+from app.ui.review import build_review, client_doc_state
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
-templates.env.globals.update(format_tnd=format_tnd, t=t)
+templates.env.globals.update(format_tnd=format_tnd, t=t, tool_label=tool_label, client_doc_state=client_doc_state)
+
+CLIENT_STEPS = ["received", "waiting_validation", "waiting_documents", "done"]
 
 
 def _lang(request: Request, user: User | None) -> str:
@@ -45,14 +48,17 @@ def _lang(request: Request, user: User | None) -> str:
 
 def render(request: Request, name: str, user: User | None, **ctx) -> HTMLResponse:
     lang = _lang(request, user)
-    flash = request.session.pop("flash", None)
+    flashes = request.session.pop("flash", None) or []
+    if isinstance(flashes, dict):
+        flashes = [flashes]
     return templates.TemplateResponse(request, name, {
         "user": user, "lang": lang, "dir": "rtl" if lang == "ar" else "ltr",
-        "csrf": csrf_token(request), "flash": flash, **ctx})
+        "csrf": csrf_token(request), "flashes": flashes, **ctx})
 
 
 def flash(request: Request, kind: str, text: str) -> None:
-    request.session["flash"] = {"kind": kind, "text": text}
+    """Queue a message for the next page (several messages can stack, e.g. one per refused file)."""
+    request.session["flash"] = [*(request.session.get("flash") or []), {"kind": kind, "text": text}]
 
 
 def need(user: User | None, role: str | None = None) -> User:
@@ -85,6 +91,7 @@ def client_home(request: Request, user: User | None = Depends(current_user_optio
 
 
 async def _save_files(request: Request, db: Session, user: User, case, files: list[UploadFile]) -> int:
+    lang = _lang(request, user)
     n = 0
     for f in files:
         if not f.filename:
@@ -93,12 +100,17 @@ async def _save_files(request: Request, db: Session, user: User, case, files: li
         try:
             service.add_document(db, user, case, f.filename, data)
             n += 1
-        except UploadRejected as e:
+        except (UploadRejected, HTTPException) as e:
+            reason = str(e.detail) if isinstance(e, HTTPException) else str(e)
             db.rollback()
             log_event(db, actor=actor_of(user), action="document.rejected", case_id=case.id,
-                      inputs={"name": f.filename[:100]}, result=str(e))
+                      inputs={"name": f.filename[:100]}, result=reason)
             db.commit()
-            flash(request, "error", f"« {f.filename} » refusé : {e}")
+            flash(request, "error", t("fl_refused", lang, name=f.filename[:100], reason=upload_error(reason, lang)))
+    if n:
+        flash(request, "ok", t("fl_files_received", lang, n=n))
+    elif not any(f.filename for f in files):
+        flash(request, "error", t("fl_no_file", lang))
     return n
 
 
@@ -108,7 +120,9 @@ async def client_create_case(request: Request, background: BackgroundTasks, requ
                              user: User | None = Depends(current_user_optional), db: Session = Depends(get_db)):
     user = need(user, Role.CLIENT)
     case = service.create_case(db, user, request_text, period or None, _lang(request, user))
-    if await _save_files(request, db, user, case, files):
+    if not any(f.filename for f in files):
+        flash(request, "ok", t("fl_request_sent", _lang(request, user)))
+    elif await _save_files(request, db, user, case, files):
         rev = service.mark_analyzing(db, user, case)
         background.add_task(service.run_analysis_job, case.id, rev)
     return RedirectResponse(f"/client/cases/{case.id}", status_code=303)
@@ -119,7 +133,11 @@ def client_case(case_id: int, request: Request, user: User | None = Depends(curr
                 db: Session = Depends(get_db)):
     user = need(user, Role.CLIENT)
     case = load_case_for(user, case_id, db)
-    return render(request, "client_case.html", user, view=service.build_case_view(db, user, case))
+    view = service.build_case_view(db, user, case)
+    return render(request, "client_case.html", user, view=view, steps=CLIENT_STEPS,
+                  step_index=CLIENT_STEPS.index(view.case.client_status)
+                  if view.case.client_status in CLIENT_STEPS else 0,
+                  analyzing=case.status == "analyzing")
 
 
 @router.post("/client/cases/{case_id}/documents", dependencies=[Depends(csrf_protect)])
@@ -151,14 +169,14 @@ def cabinet_case(case_id: int, request: Request, user: User | None = Depends(cur
     user = need(user, Role.ACCOUNTANT)
     case = load_case_for(user, case_id, db)
     view = service.build_case_view(db, user, case)
-    docs = {d.id: d for d in view.documents}
-    fields_by_doc: dict[int, list] = {}
-    for f in view.fields:
-        fields_by_doc.setdefault(f.document_id, []).append(f)
-    link_by_line = {lk.bank_line_id: lk for lk in view.links}
-    return render(request, "cabinet_case.html", user, view=view, docs=docs, fields_by_doc=fields_by_doc,
-                  link_by_line=link_by_line,
-                  selected_doc=int(request.query_params.get("doc", 0) or 0) or None)
+    review = build_review(view, _int_param(request, "line"), _int_param(request, "doc"))
+    exports = list(db.execute(select(Export).where(Export.case_id == case.id).order_by(Export.id.desc())).scalars())
+    return render(request, "cabinet_case.html", user, view=view, r=review, exports=exports)
+
+
+def _int_param(request: Request, name: str) -> int | None:
+    v = request.query_params.get(name, "")
+    return int(v) if v.isdigit() else None
 
 
 @router.post("/cabinet/cases/{case_id}/analyze", dependencies=[Depends(csrf_protect)])
@@ -169,6 +187,7 @@ def cabinet_analyze(case_id: int, request: Request, background: BackgroundTasks,
     try:
         rev = service.mark_analyzing(db, user, case)
         background.add_task(service.run_analysis_job, case.id, rev)
+        flash(request, "ok", t("fl_analysis_started", _lang(request, user)))
     except service.Conflict as e:
         flash(request, "error", e.detail)
     return RedirectResponse(f"/cabinet/cases/{case_id}", status_code=303)
@@ -185,10 +204,16 @@ def cabinet_decide(case_id: int, proposal_id: int, request: Request, action: str
         out = service.decide(db, user, case, proposal_id,
                              DecisionIn(action=action, seen_content_hash=seen_content_hash,
                                         subject=subject, body=body, reason=reason))
-        flash(request, "ok", "Décision enregistrée." + (" Message envoyé au client." if out.message_id else "")
-              + (" Export prêt." if out.export_id else ""))
+        lang = _lang(request, user)
+        flash(request, "ok", t("fl_rejected", lang) if action == "reject" else
+              t("fl_sent", lang) if out.message_id else t("fl_export_ready", lang) if out.export_id
+              else t("fl_decided", lang))
     except HTTPException as e:
-        flash(request, "error", str(e.detail))
+        if e.status_code == 409:
+            # stale or already decided: say it in the firm's words, nothing was sent
+            flash(request, "stale", t("stale_text", _lang(request, user)))
+        else:
+            flash(request, "error", str(e.detail))
     return RedirectResponse(f"/cabinet/cases/{case_id}", status_code=303)
 
 
@@ -200,7 +225,7 @@ def cabinet_correct_field(case_id: int, field_id: int, request: Request, value: 
     case = load_case_for(user, case_id, db)
     try:
         service.correct_field(db, user, case, field_id, value, reason)
-        flash(request, "ok", "Champ corrigé. Relancez l'analyse pour mettre à jour les contrôles.")
+        flash(request, "ok", t("fl_field_corrected", _lang(request, user)))
     except HTTPException as e:
         flash(request, "error", str(e.detail))
     return RedirectResponse(f"/cabinet/cases/{case_id}", status_code=303)
@@ -217,7 +242,7 @@ def cabinet_prepare_export(case_id: int, request: Request, user: User | None = D
                             body=f"Export CSV de {n} ligne(s) justifiée(s). Total payé {view.totals.display.get('total_payable', '0,000')} TND.",
                             revision=case.revision, created_by=actor_of(user))
     db.commit()
-    flash(request, "ok", "Export préparé : il attend votre approbation.")
+    flash(request, "ok", t("fl_export_prepared", _lang(request, user)))
     return RedirectResponse(f"/cabinet/cases/{case_id}", status_code=303)
 
 
@@ -234,7 +259,5 @@ def cabinet_audit(case_id: int, request: Request, user: User | None = Depends(cu
 def cabinet_sent_data(request: Request, user: User | None = Depends(current_user_optional)):
     user = need(user, Role.ACCOUNTANT)
     from app.agent.llm import OUTGOING
-    from app.agent.llm import endpoint_label
     return render(request, "cabinet_sent_data.html", user, outgoing=list(OUTGOING)[::-1],
-                  provider=settings.llm_provider, endpoint=endpoint_label(), model=settings.llm_model,
-                  key_set=bool(settings.llm_api_key or settings.anthropic_api_key))
+                  model=settings.llm_model, key_set=bool(settings.anthropic_api_key))

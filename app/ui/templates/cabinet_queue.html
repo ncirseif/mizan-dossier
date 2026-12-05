@@ -2,25 +2,34 @@
 {% block title %}{{ t('queue', lang) }}{% endblock %}
 {% block autorefresh %}{{ '1' if cases|selectattr('status','equalto','analyzing')|list else '0' }}{% endblock %}
 {% block content %}
-<section class="card">
-  <h2>{{ t('queue', lang) }}</h2>
+<section class="card" aria-labelledby="t-queue">
+  <h1 id="t-queue" class="card-title">{{ t('queue', lang) }}</h1>
+  {% if cases|selectattr('status','equalto','analyzing')|list %}
+    <div class="state state-info" role="status"><span class="spinner" aria-hidden="true"></span><div>{{ t('auto_refresh', lang) }}</div></div>
+  {% endif %}
+  <div class="table-wrap">
   <table>
-    <thead><tr><th>{{ t('priority', lang) }}</th><th>{{ t('client', lang) }}</th><th>{{ t('period', lang) }}</th>
-      <th>{{ t('status', lang) }}</th><th class="amount">✓ / {{ t('bank', lang) }}</th><th>Motif</th><th></th></tr></thead>
+    <thead><tr><th scope="col">{{ t('priority', lang) }}</th><th scope="col">{{ t('client', lang) }}</th><th scope="col">{{ t('period', lang) }}</th>
+      <th scope="col">{{ t('status', lang) }}</th><th scope="col" class="amount">{{ t('justified_short', lang) }}</th><th scope="col">{{ t('reason', lang) }}</th><th scope="col"></th></tr></thead>
     <tbody>
-    {% for c in cases %}
+    {% for c in cases %}{% set k = c.counters %}
       <tr class="row-link" data-href="/cabinet/cases/{{ c.id }}">
-        <td class="num">{{ c.priority_rank }}</td>
-        <td><strong>{{ c.client_name }}</strong><div class="small muted">Dossier {{ c.id }}</div></td>
-        <td>{{ c.period or '—' }}</td>
+        <td><span class="prio num">{{ c.priority_rank }}</span></td>
+        <td><strong>{{ c.client_name }}</strong><div class="small muted">{{ t('case_no', lang, id=c.id) }}</div></td>
+        <td class="num">{{ c.period or '—' }}</td>
         <td><span class="badge b-{{ c.status }}">{{ t('st_' ~ c.status, lang) }}</span>
           {% if c.status_reason %}<div class="small muted">{{ c.status_reason }}</div>{% endif %}</td>
-        <td class="amount">{{ c.counters.justified }} / {{ c.counters.bank_lines_in_scope }}</td>
-        <td class="small muted">{{ c.priority_reason }}</td>
-        <td><a class="btn btn-ghost" href="/cabinet/cases/{{ c.id }}">{{ t('open', lang) }}</a></td>
+        <td class="amount"><span class="num">✓ {{ k.justified }} / {{ k.bank_lines_in_scope }}</span>
+          <div class="mini-kpis mini-kpis-end">
+            {% if k.missing %}<span class="badge b-missing">{{ k.missing }}</span>{% endif %}
+            {% if k.conflict %}<span class="badge b-conflict">{{ k.conflict }}</span>{% endif %}
+            {% if k.review %}<span class="badge b-review">{{ k.review }}</span>{% endif %}</div></td>
+        <td class="small">{{ c.priority_reason }}</td>
+        <td><a class="btn btn-ghost" href="/cabinet/cases/{{ c.id }}">{{ t('open', lang) }} →</a></td>
       </tr>
-    {% else %}<tr><td colspan="7" class="muted">Aucun dossier.</td></tr>{% endfor %}
+    {% else %}<tr><td colspan="7" class="empty">{{ t('empty_queue', lang) }}</td></tr>{% endfor %}
     </tbody>
   </table>
+  </div>
 </section>
 {% endblock %}

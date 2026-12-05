@@ -1,0 +1,212 @@
+"""Presentation of a CaseView for the accountant review screen. Owner: D.
+
+Pure formatting: every status, check result and amount comes from app.dossiers (plain code). Nothing here
+decides whether a payment is justified; it only arranges the evidence so it reads in 5 seconds.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+
+from app.core.contracts import BankLineOut, CaseView, CheckOut, DocumentOut, FieldOut, LinkOut, ProposalOut
+from app.core.models import DocStatus
+
+FIELD_ORDER = ["supplier_name", "invoice_number", "invoice_date", "matricule_fiscal", "currency", "total_ht",
+               "vat_rate", "vat_amount", "total_ttc", "stamp_duty", "amount_payable", "rectifies_invoice"]
+MONEY_FIELDS = {"total_ht", "vat_amount", "total_ttc", "stamp_duty", "amount_payable"}
+# Fields worth comparing between an invoice and its rectified version
+VERSION_FIELDS = ["invoice_number", "invoice_date", "total_ht", "vat_amount", "total_ttc", "stamp_duty",
+                  "amount_payable"]
+# Severity order for the table: problems first, justified last
+STATUS_ORDER = {"conflict": 0, "missing": 1, "review": 2, None: 3, "justified": 4}
+
+
+@dataclass
+class Row:
+    line: BankLineOut
+    link: LinkOut | None
+    doc: DocumentOut | None
+
+
+@dataclass
+class Calc:
+    code: str
+    ok: bool
+    terms: list[str]          # operands as displayed, e.g. ["500,000", "95,000"]
+    op: str                   # "+", "×" or "" (plain comparison)
+    result: str | None        # what the code computed
+    printed: str | None       # what the document says (or the bank debit)
+    message: str              # the check's own sentence (exact gap, etc.)
+
+
+@dataclass
+class Version:
+    old: DocumentOut
+    new: DocumentOut
+    rows: list[tuple[str, str, str, bool]]   # (field name, old value, new value, changed)
+    consequence: str                         # resolved | still_conflict | pending
+    link: LinkOut | None = None
+
+
+@dataclass
+class Step:
+    no: int
+    revision: int
+    tool: str
+    target: str               # human description of what the tool looked at
+    observation: str
+    rationale: str | None
+    time: str
+
+
+@dataclass
+class Review:
+    rows: list[Row]
+    out_of_scope: list[Row]
+    selected_row: Row | None
+    selected_doc: DocumentOut | None
+    fields: list[FieldOut]
+    calcs: list[Calc]
+    other_checks: list[CheckOut]
+    versions: list[Version]
+    steps_by_rev: list[tuple[int, list[Step]]]
+    pending: list[ProposalOut]
+    stale: list[ProposalOut]
+    history: list[ProposalOut]
+    is_stub: bool = False
+    docs: dict[int, DocumentOut] = field(default_factory=dict)
+
+
+def _fields_by_doc(view: CaseView) -> dict[int, dict[str, FieldOut]]:
+    out: dict[int, dict[str, FieldOut]] = {}
+    for f in view.fields:
+        out.setdefault(f.document_id, {})[f.name] = f
+    return out
+
+
+def _val(f: FieldOut | None) -> str:
+    if f is None:
+        return "—"
+    return f.value_display or f.value_text or "—"
+
+
+def _calc(ch: CheckOut, fm: dict[str, FieldOut]) -> Calc:
+    """Lay a check out as an equation. Operands are the values read on the document; result and comparison
+    come from the check itself (computed in app.dossiers.checks)."""
+    terms, op = [], ""
+    if ch.code == "TTC_EQUALS_HT_PLUS_VAT":
+        terms, op = [_val(fm.get("total_ht")), _val(fm.get("vat_amount"))], "+"
+    elif ch.code == "PAYABLE_EQUALS_TTC_PLUS_STAMP":
+        terms, op = [_val(fm.get("total_ttc")), _val(fm.get("stamp_duty"))], "+"
+    elif ch.code == "VAT_EQUALS_RATE_X_HT":
+        rate = fm.get("vat_rate")
+        terms, op = [f"{(rate.value_text or '?') if rate else '?'} %", _val(fm.get("total_ht"))], "×"
+    elif ch.code == "PAYABLE_EQUALS_DEBIT":
+        # expected = bank debit, observed = net payable printed on the invoice
+        return Calc(ch.code, ch.ok, [], "", ch.observed, ch.expected, ch.message)
+    return Calc(ch.code, ch.ok, terms, op, ch.expected, ch.observed, ch.message)
+
+
+EQUATION_CODES = {"TTC_EQUALS_HT_PLUS_VAT", "PAYABLE_EQUALS_TTC_PLUS_STAMP", "VAT_EQUALS_RATE_X_HT",
+                  "PAYABLE_EQUALS_DEBIT"}
+
+
+def _versions(view: CaseView, docs: dict[int, DocumentOut], fbd: dict[int, dict[str, FieldOut]],
+              link_by_doc: dict[int, LinkOut]) -> list[Version]:
+    pairs: list[tuple[DocumentOut, DocumentOut]] = []
+    for d in view.documents:
+        if d.replaces_id and d.replaces_id in docs:
+            pairs.append((docs[d.replaces_id], d))
+    if not pairs:
+        # Fallback while versions are not resolved yet: a read "rectifies_invoice" pointing to another invoice
+        by_number = {(_val(fm.get("invoice_number"))): doc_id for doc_id, fm in fbd.items()}
+        for doc_id, fm in fbd.items():
+            target = fm.get("rectifies_invoice")
+            old_id = by_number.get(target.value_text) if target and target.value_text else None
+            if old_id and old_id != doc_id and old_id in docs and doc_id in docs:
+                pairs.append((docs[old_id], docs[doc_id]))
+    out = []
+    for old, new in pairs:
+        fo, fn = fbd.get(old.id, {}), fbd.get(new.id, {})
+        rows = [(name, _val(fo.get(name)), _val(fn.get(name)), _val(fo.get(name)) != _val(fn.get(name)))
+                for name in VERSION_FIELDS if name in fo or name in fn]
+        lk = link_by_doc.get(new.id)
+        consequence = "pending" if lk is None else ("resolved" if lk.status == "justified" else "still_conflict")
+        out.append(Version(old, new, rows, consequence, lk))
+    return out
+
+
+def _target(inp: dict, docs: dict[int, DocumentOut], lines: dict[int, BankLineOut]) -> str:
+    parts = []
+    doc = docs.get(inp.get("document_id")) if isinstance(inp.get("document_id"), int) else None
+    line = lines.get(inp.get("bank_line_id")) if isinstance(inp.get("bank_line_id"), int) else None
+    if line:
+        parts.append(f"{line.op_date.strftime('%d/%m') if line.op_date else ''} {line.label} "
+                     f"{line.amount_display}".strip())
+    if doc:
+        parts.append(f"« {doc.original_name} »")
+    for k in ("intent", "period"):
+        if isinstance(inp.get(k), str) and inp[k]:
+            parts.append(inp[k])
+    return " → ".join(parts)
+
+
+def build_review(view: CaseView, line_id: int | None, doc_id: int | None) -> Review:
+    docs = {d.id: d for d in view.documents}
+    lines = {b.id: b for b in view.bank_lines}
+    fbd = _fields_by_doc(view)
+    link_by_line = {lk.bank_line_id: lk for lk in view.links}
+    link_by_doc = {lk.document_id: lk for lk in view.links if lk.document_id}
+
+    rows, out_of_scope = [], []
+    for b in view.bank_lines:
+        lk = link_by_line.get(b.id)
+        row = Row(b, lk, docs.get(lk.document_id) if lk and lk.document_id else None)
+        (rows if b.in_scope else out_of_scope).append(row)
+    rows.sort(key=lambda r: (STATUS_ORDER.get(r.link.status if r.link else None, 3), r.line.row_index))
+
+    selected_row = next((r for r in rows + out_of_scope if r.line.id == line_id), None) if line_id else None
+    if selected_row is None and doc_id is None and rows:
+        selected_row = rows[0]  # open on the most serious problem: what the jury should see first
+    selected_doc = docs.get(doc_id) if doc_id else (selected_row.doc if selected_row else None)
+    if doc_id and selected_row is None:
+        selected_row = next((r for r in rows if r.doc and r.doc.id == doc_id), None)
+
+    fields, calcs, other = [], [], []
+    if selected_doc:
+        fm = fbd.get(selected_doc.id, {})
+        fields = [fm[n] for n in FIELD_ORDER if n in fm] + [f for n, f in fm.items() if n not in FIELD_ORDER]
+        doc_checks = [c for c in view.checks if c.document_id == selected_doc.id and
+                      (c.bank_line_id is None or (selected_row and c.bank_line_id == selected_row.line.id))]
+        for ch in sorted(doc_checks, key=lambda c: c.ok):  # failures first
+            if ch.code in EQUATION_CODES:
+                calcs.append(_calc(ch, fm))
+            else:
+                other.append(ch)
+
+    steps: dict[int, list[Step]] = {}
+    for s in view.steps:
+        try:
+            inp = json.loads(s.input_json or "{}")
+        except ValueError:
+            inp = {}
+        steps.setdefault(s.revision, []).append(Step(
+            s.step_no, s.revision, s.tool, _target(inp if isinstance(inp, dict) else {}, docs, lines),
+            s.output_summary, s.rationale, s.created_at.strftime("%H:%M:%S")))
+
+    pending = [p for p in view.proposals if p.status == "pending"]
+    stale = [p for p in view.proposals if p.status == "stale"]
+    history = [p for p in view.proposals if p.status in {"approved", "rejected"}]
+    is_stub = any(s.tool == "stub" for s in view.steps) or any("[STUB" in p.body for p in pending)
+    return Review(rows=rows, out_of_scope=out_of_scope, selected_row=selected_row, selected_doc=selected_doc,
+                  fields=fields, calcs=calcs, other_checks=other,
+                  versions=_versions(view, docs, fbd, link_by_doc),
+                  steps_by_rev=sorted(steps.items(), reverse=True), pending=pending, stale=stale[:1],
+                  history=history, is_stub=is_stub, docs=docs)
+
+
+def client_doc_state(d: DocumentOut) -> str:
+    """Words a client understands for each document status."""
+    return {DocStatus.ACTIVE: "doc_active", DocStatus.DUPLICATE: "doc_duplicate",
+            DocStatus.SUPERSEDED: "doc_superseded", DocStatus.UNREADABLE: "doc_unreadable",
+            DocStatus.REJECTED: "doc_rejected"}.get(d.status, "doc_active")

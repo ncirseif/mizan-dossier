@@ -2,16 +2,13 @@
 {% block title %}{{ t('sent_data', lang) }}{% endblock %}
 {% block content %}
 <section class="card">
-  <h2>{{ t('sent_data', lang) }}</h2>
-  <p>Fournisseur : <strong>{{ provider }}</strong> · point d'accès <span class="mono">{{ endpoint }}</span> ·
-    modèle <span class="mono">{{ model }}</span>
-    {% if provider == 'ollama' %}· <strong>modèle local sur le réseau privé de l'équipe : aucune donnée vers Internet</strong>
-    {% else %}· clé API : <strong>{{ 'configurée (jamais affichée)' if key_set else 'absente' }}</strong>{% endif %}</p>
-  <p class="small muted">Les identifiants (matricule fiscal, IBAN, téléphone, adresse) sont masqués avant envoi. Données fictives uniquement.
-    Ce journal est en mémoire et disparaît au redémarrage.</p>
+  <h1 class="card-title">{{ t('sent_data', lang) }}</h1>
+  <p>{{ t('sd_provider', lang) }} : <strong>Anthropic (API Claude)</strong> · {{ t('sd_model', lang) }} <span class="mono">{{ model }}</span> ·
+    {{ t('sd_key', lang) }} : <strong>{{ t('sd_key_set' if key_set else 'sd_key_missing', lang) }}</strong></p>
+  <p class="small muted">{{ t('sd_note', lang) }}</p>
   {% for o in outgoing %}
-    <details style="margin:.5rem 0"><summary><span class="mono">{{ o.ts }}</span> · dossier {{ o.case_id }}</summary>
-      <pre class="proof" style="white-space:pre-wrap;max-height:50vh;overflow:auto">{{ o.payload | tojson(indent=2) }}</pre></details>
-  {% else %}<p class="muted">Aucun appel à l'IA depuis le démarrage.</p>{% endfor %}
+    <details class="payload"><summary><span class="mono">{{ o.ts }}</span> · {{ t('case_no', lang, id=o.case_id) }}</summary>
+      <pre class="proof payload-body" dir="ltr">{{ o.payload | tojson(indent=2) }}</pre></details>
+  {% else %}<p class="empty">{{ t('sd_empty', lang) }}</p>{% endfor %}
 </section>
 {% endblock %}

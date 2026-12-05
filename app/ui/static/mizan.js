@@ -1,24 +1,71 @@
 // Small progressive enhancements — owner: D. The app must still work without JS.
+(function () {
+  // Projector mode applied as early as possible (class on <html>, so every rem scales)
+  try { if (localStorage.getItem("mizan-big") === "1") document.documentElement.classList.add("big"); } catch (e) { /* storage blocked */ }
+  document.documentElement.classList.add("has-js");
+})();
+
 document.addEventListener("DOMContentLoaded", () => {
-  // Disable submit buttons after the first click (UX only: the server already prevents double effects)
+  // Disable submit buttons after the click (UX only: the server already prevents double effects).
+  // Deferred: a button disabled during the submit event is dropped from the form data (name="action").
   document.querySelectorAll("form").forEach((f) => {
     f.addEventListener("submit", () => {
-      f.querySelectorAll("button[type=submit]").forEach((b) => { b.disabled = true; });
+      setTimeout(() => f.querySelectorAll("button[type=submit]").forEach((b) => { b.disabled = true; }), 0);
     });
   });
-  // Clickable table rows
+
+  // Clickable table rows (each row also has a real link for keyboard / no-JS use)
   document.querySelectorAll("tr[data-href]").forEach((tr) => {
-    tr.addEventListener("click", () => { window.location = tr.dataset.href; });
+    tr.addEventListener("click", (e) => {
+      if (e.target.closest("a, button, input, textarea, summary")) return;
+      window.location = tr.dataset.href;
+    });
   });
-  // Projector mode
-  const big = localStorage.getItem("mizan-big") === "1";
-  if (big) document.body.classList.add("big");
-  const t = document.getElementById("toggle-big");
-  if (t) t.addEventListener("click", (e) => {
-    e.preventDefault();
-    document.body.classList.toggle("big");
-    localStorage.setItem("mizan-big", document.body.classList.contains("big") ? "1" : "0");
+
+  // Projector mode toggle (A+)
+  const big = document.getElementById("toggle-big");
+  if (big) {
+    big.hidden = false;
+    const sync = () => big.setAttribute("aria-pressed", document.documentElement.classList.contains("big") ? "true" : "false");
+    sync();
+    big.addEventListener("click", () => {
+      document.documentElement.classList.toggle("big");
+      try { localStorage.setItem("mizan-big", document.documentElement.classList.contains("big") ? "1" : "0"); } catch (e) { /* ignore */ }
+      sync();
+    });
+  }
+
+  // Language links keep the current selection (?line=, ?doc=)
+  document.querySelectorAll(".lang a").forEach((a) => {
+    const p = new URLSearchParams(window.location.search);
+    p.set("lang", new URL(a.href).searchParams.get("lang"));
+    a.href = "?" + p.toString() + window.location.hash;
   });
-  // Auto-refresh while the agent is analyzing
-  if (document.body.dataset.autorefresh === "1") setTimeout(() => window.location.reload(), 3000);
+
+  // Camera button: opens the phone camera on the hidden capture input, the file list stays for PDFs/CSV
+  document.querySelectorAll("[data-camera-for]").forEach((btn) => {
+    const input = document.getElementById(btn.dataset.cameraFor);
+    if (input) btn.addEventListener("click", () => input.click());
+  });
+  // Show chosen file names (mobile browsers often hide them)
+  document.querySelectorAll("input[type=file][data-list]").forEach((input) => {
+    const out = document.getElementById(input.dataset.list);
+    input.addEventListener("change", () => {
+      if (!out) return;
+      const names = [];
+      document.querySelectorAll(`input[type=file][data-list="${input.dataset.list}"]`).forEach((i) => {
+        Array.from(i.files).forEach((f) => names.push(f.name));
+      });
+      out.textContent = names.join(" · ");
+    });
+  });
+
+  // Auto-refresh while the agent is analyzing (do not reload while the user is typing)
+  if (document.body.dataset.autorefresh === "1") {
+    setTimeout(function again() {
+      const a = document.activeElement;
+      if (a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT") && a.value) return setTimeout(again, 3000);
+      window.location.reload();
+    }, 3000);
+  }
 });
