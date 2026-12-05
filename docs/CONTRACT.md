@@ -65,3 +65,5 @@ Example (A-103 v1):
 
 Errors: `{"detail": "message lisible en français"}`. 404 is identical for "absent" and "not yours".
 Interactive docs: http://127.0.0.1:8000/api/docs
+
+**v1 (after D merge):** `CaseSummary.llm_used: bool | None` (optional). B fills it in `_summary` from the last `AnalysisOutcome.llm_used` (or `AgentStep` tools); UI shows « IA indisponible » when False.

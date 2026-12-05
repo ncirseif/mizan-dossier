@@ -258,6 +258,7 @@ def cabinet_audit(case_id: int, request: Request, user: User | None = Depends(cu
 @router.get("/cabinet/sent-data", response_class=HTMLResponse)
 def cabinet_sent_data(request: Request, user: User | None = Depends(current_user_optional)):
     user = need(user, Role.ACCOUNTANT)
-    from app.agent.llm import OUTGOING
+    from app.agent.llm import OUTGOING, endpoint_label
     return render(request, "cabinet_sent_data.html", user, outgoing=list(OUTGOING)[::-1],
-                  model=settings.llm_model, key_set=bool(settings.anthropic_api_key))
+                  provider=settings.llm_provider, endpoint=endpoint_label(), model=settings.llm_model,
+                  key_set=bool(settings.llm_api_key or settings.anthropic_api_key))

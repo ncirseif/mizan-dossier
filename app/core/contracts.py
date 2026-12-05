@@ -138,6 +138,7 @@ class CaseSummary(BaseModel):
     created_at: datetime
     updated_at: datetime
     counters: Counters = Field(default_factory=Counters)
+    llm_used: bool | None = None   # last analysis used the model? None = unknown (UI: 'IA indisponible')
 
 
 class CaseView(BaseModel):

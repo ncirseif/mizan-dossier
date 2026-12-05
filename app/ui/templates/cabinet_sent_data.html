@@ -3,8 +3,10 @@
 {% block content %}
 <section class="card">
   <h1 class="card-title">{{ t('sent_data', lang) }}</h1>
-  <p>{{ t('sd_provider', lang) }} : <strong>Anthropic (API Claude)</strong> · {{ t('sd_model', lang) }} <span class="mono">{{ model }}</span> ·
-    {{ t('sd_key', lang) }} : <strong>{{ t('sd_key_set' if key_set else 'sd_key_missing', lang) }}</strong></p>
+  <p>{{ t('sd_provider', lang) }} : <strong>{{ provider }}</strong> · <span class="mono" dir="ltr">{{ endpoint }}</span> ·
+    {{ t('sd_model', lang) }} <span class="mono">{{ model }}</span>
+    {% if provider == 'ollama' %}· <strong>modèle local sur le réseau privé de l'équipe : aucune donnée vers Internet</strong>
+    {% else %}· {{ t('sd_key', lang) }} : <strong>{{ t('sd_key_set' if key_set else 'sd_key_missing', lang) }}</strong>{% endif %}</p>
   <p class="small muted">{{ t('sd_note', lang) }}</p>
   {% for o in outgoing %}
     <details class="payload"><summary><span class="mono">{{ o.ts }}</span> · {{ t('case_no', lang, id=o.case_id) }}</summary>
