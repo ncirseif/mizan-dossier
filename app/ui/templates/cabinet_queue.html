@@ -25,7 +25,14 @@
             {% if k.missing %}<span class="badge b-missing">{{ k.missing }}</span>{% endif %}
             {% if k.conflict %}<span class="badge b-conflict">{{ k.conflict }}</span>{% endif %}
             {% if k.review %}<span class="badge b-review">{{ k.review }}</span>{% endif %}</div></td>
-        <td class="small">{{ c.priority_reason }}</td>
+        <td class="small">{% set pr = c.priority_reason|default(none) %}
+          {%- set parts = [] %}
+          {%- if k.conflict %}{% set _ = parts.append(t('prio_conflict', lang, n=k.conflict)) %}{% endif %}
+          {%- if k.missing %}{% set _ = parts.append(t('prio_missing', lang, n=k.missing)) %}{% endif %}
+          {%- if k.review %}{% set _ = parts.append(t('prio_review', lang, n=k.review)) %}{% endif %}
+          {%- if k.journal_open %}{% set _ = parts.append(t('prio_journal', lang, n=k.journal_open)) %}{% endif %}
+          {%- if pr %}<span dir="auto">{{ pr }}</span>{% elif not parts %}<span class="muted">{{ t('prio_none', lang) }}</span>{% endif %}
+          {%- if parts %}<div class="prio-why">{{ parts|join(' · ') }}</div>{% endif %}</td>
         <td><a class="btn btn-ghost" href="/cabinet/cases/{{ c.id }}">{{ t('open', lang) }} →</a></td>
       </tr>
     {% else %}<tr><td colspan="7" class="empty">{{ t('empty_queue', lang) }}</td></tr>{% endfor %}

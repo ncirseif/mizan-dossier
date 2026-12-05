@@ -297,7 +297,7 @@ def test_live_trace_while_analyzing(clients, db, seeded):
                                   "understand_request", "list_bank_lines", "find_candidates", "link", "get_alerts",
                                   "propose_reminder", "propose_summary", "propose_clarification", "security_alert",
                                   "outil_refuse", "reponse_sans_outil", "complete_par_regle", "read_journal",
-                                  "check_journal", "actions_ouvertes"])
+                                  "check_journal", "actions_ouvertes", "controle_periode"])
 def test_agent_tool_names_are_translated(tool):
     for lang in ("fr", "en", "ar"):
         label = tool_label(tool, lang)
@@ -417,3 +417,146 @@ def test_journal_review_in_arabic(clients, db, seeded, monkeypatch):
     _with_journal(monkeypatch, [JOURNAL_CAP], journal_open=1, all_justified=True)
     html = clients["expert"][0].get(f"/cabinet/cases/{case.id}?lang=ar").text
     assert "فارق مفتوح في الدفتر" in html and "تصحيح سطر الدفتر" in html
+
+
+# ---- v1.6: corrections by the firm restart the analysis; one form for the 9 photo fields ----------------
+def _no_agent(monkeypatch):
+    """Record the analysis jobs the UI starts (no model in tests)."""
+    from app.dossiers import service
+    jobs = []
+    monkeypatch.setattr(service, "run_analysis_job", lambda case_id, rev: jobs.append((case_id, rev)))
+    return jobs
+
+
+def test_journal_correction_restarts_the_analysis(clients, db, seeded, monkeypatch):
+    import types
+    import app.dossiers.journal as journal_mod
+    case = build_demo_case(db, seeded["users"]["sami"])
+    expert = clients["expert"][0]
+    _with_journal(monkeypatch, [JOURNAL_CAP], journal_open=1)
+    jobs = _no_agent(monkeypatch)
+    monkeypatch.setattr(journal_mod, "correct_journal_line", lambda *a, **kw: types.SimpleNamespace(id=903))
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    r = expert.post(f"/cabinet/cases/{case.id}/journal/901/correction",
+                    data={"csrf_token": _form_token(html), "amount": "596,000", "reason": "Saisie erronée"})
+    assert jobs == [(case.id, case.revision)]
+    assert "Ligne du journal corrigée" in r.text and "Analyse relancée" in r.text
+    db.refresh(case)
+    assert case.status == "analyzing"
+
+
+def _photo_case(db, seeded):
+    from app.core.models import ExtractedField
+    from tests.ui.demo_data import _upload
+    case = build_demo_case(db, seeded["users"]["sami"])
+    photo = _upload(db, seeded["users"]["sami"], case, "02-reponse/Photo_facture_Sahel.jpg")
+    photo.status_reason = ("À vérifier par le cabinet : photo non lue automatiquement (aucun modèle de vision local). "
+                           "Saisissez les champs.")
+    for name in ("supplier_name", "invoice_number", "invoice_date", "total_ht", "vat_rate", "vat_amount", "total_ttc",
+                 "stamp_duty", "amount_payable", "currency"):
+        db.add(ExtractedField(case_id=case.id, document_id=photo.id, name=name, quality="unreadable", source="llm",
+                              revision=case.revision))
+    db.commit()
+    return case, photo
+
+
+PHOTO_VALUES = {"supplier_name": "Sahel Papeterie", "invoice_number": "A-102", "invoice_date": "12/11/2026",
+                "total_ht": "200,000", "vat_rate": "19", "vat_amount": "38,000", "total_ttc": "238,000",
+                "stamp_duty": "1,000", "amount_payable": "239,000"}
+
+
+def test_photo_entry_form_shows_photo_and_nine_fields(clients, db, seeded):
+    case, photo = _photo_case(db, seeded)
+    html = clients["expert"][0].get(f"/cabinet/cases/{case.id}").text
+    form = html[html.index(f'id="photo-{photo.id}"'):]
+    form = form[:form.index("</section>")]
+    assert "Saisir les champs de la photo" in form and f"/documents/{photo.id}/preview" in form
+    assert len(re.findall(r'<input id="pf\d+-', form)) == 9
+    assert 'name="reason" required minlength="3"' in form
+
+
+def test_photo_entry_rejects_badly_written_amount_and_writes_nothing(clients, db, seeded, monkeypatch):
+    from app.core.models import ExtractedField
+    case, photo = _photo_case(db, seeded)
+    jobs = _no_agent(monkeypatch)
+    expert = clients["expert"][0]
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    bad = dict(PHOTO_VALUES, total_ht="2OO,000", invoice_date="31/02/2026", reason="Lu sur la photo")
+    r = expert.post(f"/cabinet/cases/{case.id}/documents/{photo.id}/photo-fields",
+                    data={"csrf_token": _form_token(html), **bad})
+    assert "« Total HT » : montant mal écrit « 2OO,000 »" in r.text and "date mal écrite" in r.text
+    assert not jobs
+    assert not db.query(ExtractedField).filter_by(document_id=photo.id, source="manual").count()
+    r = expert.post(f"/cabinet/cases/{case.id}/documents/{photo.id}/photo-fields",
+                    data={"csrf_token": _form_token(html), **PHOTO_VALUES})          # no reason
+    assert "motif" in r.text and not jobs
+
+
+def test_photo_entry_saves_nine_fields_then_restarts_analysis(clients, db, seeded, monkeypatch):
+    from app.core.models import ExtractedField
+    case, photo = _photo_case(db, seeded)
+    jobs = _no_agent(monkeypatch)
+    expert = clients["expert"][0]
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    assert clients["sami"][0].post(f"/cabinet/cases/{case.id}/documents/{photo.id}/photo-fields",
+                                   data={"csrf_token": _form_token(html), **PHOTO_VALUES,
+                                         "reason": "abc"}).status_code == 403
+    r = expert.post(f"/cabinet/cases/{case.id}/documents/{photo.id}/photo-fields",
+                    data={"csrf_token": _form_token(html), **PHOTO_VALUES, "reason": "Lu sur la photo du client"})
+    manual = {f.name: f for f in db.query(ExtractedField).filter_by(document_id=photo.id, source="manual")}
+    assert set(manual) == set(PHOTO_VALUES)
+    assert manual["amount_payable"].value_millimes == 239000 and manual["invoice_date"].value_text == "12/11/2026"
+    assert all(f.correction_reason == "Lu sur la photo du client" for f in manual.values())
+    db.refresh(case)
+    assert jobs == [(case.id, case.revision)] and case.status == "analyzing"
+    assert "9 champ(s) de la photo enregistré(s)" in r.text and "Analyse relancée" in r.text
+
+
+def test_trace_highlights_code_refusal_and_open_journal_gap(clients, db, seeded):
+    from app.core.models import AgentStep
+    case = build_demo_case(db, seeded["users"]["sami"])
+    for n, tool, out in ((90, "outil_refuse", "Outil inconnu « send_email » refusé (liste fermée)"),
+                         (91, "propose_summary", "Refusé : il reste 1 alerte(s) : utilise propose_reminder"),
+                         (92, "check_journal", "Journal : 2 ligne(s) conforme(s), 1 écart(s) — D4 Cap : journal 696,000"),
+                         (93, "check_journal", "Journal : 3 ligne(s) conforme(s), 0 écart(s)")):
+        db.add(AgentStep(case_id=case.id, revision=case.revision, step_no=n, tool=tool, input_json="{}",
+                         output_summary=out))
+    db.commit()
+    html = clients["expert"][0].get(f"/cabinet/cases/{case.id}").text
+    trace = html[html.index('id="t-trace"'):]
+    assert trace.count("⛔ Le code a refusé") == 2 and "2 refus du code" in trace
+    assert trace.count("Écart du journal encore ouvert à 1/3") == 1
+
+
+def test_decision_panel_shows_what_changed_and_why_stale(clients, db, seeded):
+    case = build_demo_case(db, seeded["users"]["sami"], stage=2)
+    html = clients["expert"][0].get(f"/cabinet/cases/{case.id}").text
+    prop = html[html.index('id="proposal"'):]
+    assert "Pourquoi : le dossier est passé de la révision" in prop
+
+
+def test_queue_shows_a_priority_reason(clients, db, seeded):
+    build_demo_case(db, seeded["users"]["sami"])
+    html = clients["expert"][0].get("/cabinet").text
+    assert "attend votre validation" in html                       # B's reason (checks.prioritize)
+    assert '<div class="prio-why">1 écart(s) · 1 pièce(s) manquante(s)</div>' in html
+
+
+def test_new_step_names_translated():
+    assert tool_label("controle_periode", "fr") == "Contrôle de la période"
+    assert tool_label("actions_ouvertes", "fr") == "Le code autorise la proposition"
+
+
+def test_live_trace_shows_only_the_run_in_progress(clients, db, seeded):
+    """« Relancer » keeps the revision: the end of the previous run must not appear in the live trace."""
+    from app.core.models import AgentStep
+    case = build_demo_case(db, seeded["users"]["sami"])
+    case.status = "analyzing"
+    for n, tool in ((80, "read_documents"), (81, "complete_par_regle"), (82, "read_documents"), (83, "classify_scope")):
+        db.add(AgentStep(case_id=case.id, revision=case.revision, step_no=n, tool=tool, input_json="{}",
+                         output_summary=f"étape {n}"))
+    db.commit()
+    html = clients["expert"][0].get(f"/cabinet/cases/{case.id}").text
+    live = html[html.index('class="live-trace"'):]
+    live = live[:live.index("</ol>")]
+    assert "étape 82" in live and "étape 83" in live and "étape 81" not in live

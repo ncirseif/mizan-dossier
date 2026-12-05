@@ -299,8 +299,9 @@ _T: dict[str, tuple[str, str, str]] = {
                                 "أجاب النموذج دون القيام بأي إجراء"),
     "tool_complete_par_regle": ("Fin de l'analyse par les règles du cabinet", "Analysis completed by the firm's rules",
                                 "إتمام التحليل وفق قواعد المكتب"),
-    "tool_actions_ouvertes": ("Point sur les actions encore ouvertes", "Review of the actions still open",
-                              "مراجعة الإجراءات التي لا تزال مفتوحة"),
+    "tool_actions_ouvertes": ("Le code autorise la proposition", "The code allows the proposal",
+                              "الشفرة تسمح بالاقتراح"),
+    "tool_controle_periode": ("Contrôle de la période", "Period check", "التحقق من الفترة"),
     "tool_read_journal": ("Lecture du journal des achats (Excel)", "Reading the purchase journal (Excel)",
                           "قراءة دفتر المشتريات (Excel)"),
     "tool_check_journal": ("Comparaison journal ↔ banque", "Comparing journal ↔ bank", "مقارنة الدفتر ↔ البنك"),
@@ -335,9 +336,9 @@ _T: dict[str, tuple[str, str, str]] = {
     "js_no_debit": ("Sans débit", "No debit", "دون خصم"),
     "js_review": ("À vérifier", "To check", "للتحقق"),
     "js_none": ("Non comparée", "Not compared", "غير مقارن"),
-    "fl_journal_corrected": ("Ligne du journal corrigée : l'original reste visible. Relancez l'analyse.",
-                             "Journal line corrected: the original stays visible. Run the analysis again.",
-                             "تم تصحيح سطر الدفتر: يبقى الأصل ظاهرًا. أعد تشغيل التحليل."),
+    "fl_journal_corrected": ("Ligne du journal corrigée : l'original reste visible.",
+                             "Journal line corrected: the original stays visible.",
+                             "تم تصحيح سطر الدفتر: يبقى الأصل ظاهرًا."),
     "fl_journal_need_reason": ("Indiquez le montant et un motif (obligatoire).",
                                "Enter the amount and a reason (required).",
                                "أدخل المبلغ وسببًا (إلزامي)."),
@@ -348,6 +349,64 @@ _T: dict[str, tuple[str, str, str]] = {
     "intent_vat": ("question de TVA", "VAT question", "سؤال حول الأداء على القيمة المضافة"),
     "intent_summary": ("synthèse du mois", "monthly summary", "ملخص الشهر"),
     "intent_other": ("autre demande", "other request", "طلب آخر"),
+    # ---- v1.6: photo entry, restart, highlights, decision panel, queue ----
+    "photo_entry_title": ("Saisir les champs de la photo", "Type the photo's fields", "إدخال حقول الصورة"),
+    "photo_entry_text": ("L'agent n'a pas lu cette photo automatiquement : rien n'est deviné. Saisissez les valeurs "
+                         "lues sur la photo ; l'analyse repart toute seule.",
+                         "The agent did not read this photo automatically: nothing is guessed. Type the values you "
+                         "read on the photo; the analysis restarts by itself.",
+                         "لم يقرأ الوكيل هذه الصورة آليًا: لا يُخمَّن أي شيء. أدخل القيم المقروءة على الصورة؛ "
+                         "يُعاد التحليل تلقائيًا."),
+    "photo_entry_reason_ph": ("Ex. : lu sur la photo du client", "E.g. read on the client's photo",
+                              "مثال: مقروء على صورة العميل"),
+    "photo_entry_submit": ("Enregistrer et relancer l'analyse", "Save and restart the analysis",
+                           "حفظ وإعادة التحليل"),
+    "photo_entry_hint": ("Montants au format 500,000 · date JJ/MM/AAAA · taux 19",
+                         "Amounts like 500,000 · date DD/MM/YYYY · rate 19",
+                         "المبالغ بصيغة 500,000 · التاريخ يوم/شهر/سنة · النسبة 19"),
+    "fl_photo_saved": ("{n} champ(s) de la photo enregistré(s) par le cabinet.", "{n} photo field(s) saved by the firm.",
+                       "تم حفظ {n} حقل/حقول من الصورة من طرف المكتب."),
+    "fl_photo_nothing": ("Aucune valeur nouvelle : rien n'a été changé.", "No new value: nothing was changed.",
+                         "لا قيمة جديدة: لم يتغير شيء."),
+    "fl_photo_need_reason": ("Indiquez un motif (obligatoire).", "Enter a reason (required).", "أدخل سببًا (إلزامي)."),
+    "err_amount": ("« {field} » : montant mal écrit « {value} » (ex. 500,000)",
+                   "“{field}”: badly written amount “{value}” (e.g. 500,000)",
+                   "« {field} »: مبلغ مكتوب بشكل خاطئ « {value} » (مثال 500,000)"),
+    "err_date": ("« {field} » : date mal écrite « {value} » (ex. 15/11/2026)",
+                 "“{field}”: badly written date “{value}” (e.g. 15/11/2026)",
+                 "« {field} »: تاريخ مكتوب بشكل خاطئ « {value} » (مثال 15/11/2026)"),
+    "err_rate": ("« {field} » : taux mal écrit « {value} » (ex. 19)", "“{field}”: badly written rate “{value}” (e.g. 19)",
+                 "« {field} »: نسبة مكتوبة بشكل خاطئ « {value} » (مثال 19)"),
+    "err_no_field": ("« {field} » : champ absent, relancez l'analyse d'abord", "“{field}”: field missing, run the analysis first",
+                     "« {field} »: الحقل غير موجود، أعد التحليل أولًا"),
+    "fl_analysis_restarted": ("Analyse relancée : l'écran se met à jour tout seul.",
+                              "Analysis restarted: the screen updates by itself.",
+                              "أُعيد التحليل: تتحدّث الشاشة تلقائيًا."),
+    "hl_refused": ("Le code a refusé", "The code refused", "الشفرة رفضت"),
+    "hl_journal_open": ("Écart du journal encore ouvert à {j}/{n}", "Journal gap still open at {j}/{n}",
+                        "فارق الدفتر لا يزال مفتوحًا عند {j}/{n}"),
+    "hl_count": ("{n} refus du code", "{n} refusal(s) by the code", "عدد مرات رفض الشفرة: {n}"),
+    "changed_title": ("Ce qui a changé depuis la proposition n° {id} ({status}, révision {rev})",
+                      "What changed since proposal no. {id} ({status}, revision {rev})",
+                      "ما تغيّر منذ الاقتراح رقم {id} ({status}، المراجعة {rev})"),
+    "changed_none": ("Même texte que la proposition précédente.", "Same text as the previous proposal.",
+                     "نفس نص الاقتراح السابق."),
+    "first_proposal": ("Première proposition de ce type pour ce dossier.", "First proposal of this kind for this file.",
+                       "أول اقتراح من هذا النوع لهذا الملف."),
+    "stale_why": ("Pourquoi : le dossier est passé de la révision {old} à la révision {new} après cette proposition "
+                  "(nouvelle pièce, correction ou nouvelle analyse). La décision porte toujours sur la dernière version.",
+                  "Why: the file moved from revision {old} to revision {new} after this proposal (new document, "
+                  "correction or new analysis). A decision always applies to the latest version.",
+                  "السبب: انتقل الملف من المراجعة {old} إلى المراجعة {new} بعد هذا الاقتراح (وثيقة جديدة أو تصحيح "
+                  "أو تحليل جديد). يتعلّق القرار دائمًا بآخر نسخة."),
+    "decide_wait": ("Analyse en cours : la décision sera possible à la fin (la page se met à jour).",
+                    "Analysis running: you can decide when it ends (the page updates).",
+                    "التحليل قيد التنفيذ: يمكنك اتخاذ القرار عند انتهائه (تتحدّث الصفحة)."),
+    "prio_conflict": ("{n} écart(s)", "{n} mismatch(es)", "فوارق: {n}"),
+    "prio_missing": ("{n} pièce(s) manquante(s)", "{n} missing document(s)", "وثائق ناقصة: {n}"),
+    "prio_review": ("{n} à vérifier", "{n} to check", "للتحقق: {n}"),
+    "prio_journal": ("{n} écart(s) journal", "{n} journal gap(s)", "فوارق الدفتر: {n}"),
+    "prio_none": ("rien d'urgent", "nothing urgent", "لا شيء عاجل"),
     "tool_other": ("Outil « {tool} »", "Tool “{tool}”", "أداة « {tool} »"),
 
     # ---- Totals and documents list
@@ -383,12 +442,13 @@ _T: dict[str, tuple[str, str, str]] = {
                  "local model on the team's private network: no data sent to the Internet",
                  "نموذج محلي على الشبكة الخاصة بالفريق: لا تُرسل أي بيانات إلى الإنترنت"),
     "ai_down_title": ("IA indisponible", "AI unavailable", "الذكاء الاصطناعي غير متاح"),
-    "ai_down_text": ("La dernière analyse n'a pas pu utiliser l'IA : les pièces n'ont pas été lues automatiquement. "
-                     "Revue manuelle — rien n'est envoyé sans vous.",
-                     "The last analysis could not use the AI: the documents were not read automatically. "
-                     "Manual review — nothing is sent without you.",
-                     "لم يتمكن التحليل الأخير من استخدام الذكاء الاصطناعي: لم تُقرأ الوثائق آليًا. "
-                     "مراجعة يدوية — لا يُرسل شيء دونك."),
+    "ai_down_text": ("La dernière analyse n'a pas pu utiliser l'IA : ce qui est affiché vient des règles du cabinet "
+                     "(lecture et calculs par le code), aucune proposition rédigée. Revue manuelle — rien n'est "
+                     "envoyé sans vous.",
+                     "The last analysis could not use the AI: what you see comes from the firm's rules (reading and "
+                     "arithmetic by code), no proposal drafted. Manual review — nothing is sent without you.",
+                     "لم يتمكن التحليل الأخير من استخدام الذكاء الاصطناعي: ما يظهر ناتج عن قواعد المكتب (قراءة "
+                     "وحساب بالشفرة)، دون صياغة أي اقتراح. مراجعة يدوية — لا يُرسل شيء دونك."),
     "sd_note": ("Les identifiants (matricule fiscal, IBAN, téléphone, adresse) sont masqués avant envoi. Données fictives "
                 "uniquement. Ce journal est en mémoire et disparaît au redémarrage.",
                 "Identifiers (tax ID, IBAN, phone, address) are masked before sending. Fictitious data only. This log "
@@ -414,6 +474,7 @@ _UPLOAD_ERRORS: dict[str, tuple[str, str]] = {
     "Extension non autorisée. Formats acceptés : PDF, PNG, JPEG, CSV, XLSX.":
         ("Extension not allowed. Accepted: PDF, PNG, JPEG, CSV, XLSX.", "امتداد غير مسموح. الصيغ المقبولة: PDF، PNG، JPEG، CSV، XLSX."),
     "Dossier clôturé": ("File closed", "الملف مغلق"),
+    "Analyse déjà en cours": ("Analysis already running", "التحليل قيد التنفيذ بالفعل"),
     "Analyse en cours : attendez la fin": ("Analysis running: wait for it to finish",
                                            "التحليل قيد التنفيذ: انتظر انتهاءه"),
     "Analyse en cours : attendez la fin.": ("Analysis running: wait for it to finish.",

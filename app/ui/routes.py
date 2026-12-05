@@ -18,8 +18,8 @@ from app.core.audit import log_event, verify_chain
 from app.core.config import settings
 from app.core.contracts import DecisionIn
 from app.core.db import get_db
-from app.core.models import Event, Export, ProposalKind, Role, User
-from app.core.money import format_tnd
+from app.core.models import Document, Event, Export, ExtractedField, ProposalKind, Role, User
+from app.core.money import AmountFormatError, format_tnd, parse_tnd
 from app.core.security import (
     actor_of,
     csrf_protect,
@@ -28,9 +28,9 @@ from app.core.security import (
     load_case_for,
 )
 from app.core.storage import UploadRejected
-from app.dossiers import service
+from app.dossiers import checks, service
 from app.ui.i18n import intent_label, t, tool_label, upload_error
-from app.ui.review import build_review, client_doc_state
+from app.ui.review import MONEY_FIELDS, PHOTO_FIELDS, build_review, client_doc_state
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -236,8 +236,99 @@ def cabinet_correct_field(case_id: int, field_id: int, request: Request, value: 
     return RedirectResponse(f"/cabinet/cases/{case_id}", status_code=303)
 
 
+def _restart_analysis(request: Request, db: Session, user: User, case, background: BackgroundTasks) -> None:
+    """After a correction by the firm: analyse again at once, so the screen never stays on stale counters."""
+    db.refresh(case)
+    try:
+        rev = service.mark_analyzing(db, user, case)
+        background.add_task(service.run_analysis_job, case.id, rev)
+        flash(request, "ok", t("fl_analysis_restarted", _lang(request, user)))
+    except service.Conflict as e:
+        flash(request, "error", upload_error(str(e.detail), _lang(request, user)))
+
+
+@router.post("/cabinet/cases/{case_id}/documents/{doc_id}/photo-fields", dependencies=[Depends(csrf_protect)])
+def cabinet_photo_fields(case_id: int, doc_id: int, request: Request, background: BackgroundTasks,
+                         reason: str = Form(""), supplier_name: str = Form(""), invoice_number: str = Form(""),
+                         invoice_date: str = Form(""), total_ht: str = Form(""), vat_rate: str = Form(""),
+                         vat_amount: str = Form(""), total_ttc: str = Form(""), stamp_duty: str = Form(""),
+                         amount_payable: str = Form(""), user: User | None = Depends(current_user_optional),
+                         db: Session = Depends(get_db)):
+    """The firm types the 9 values of a photo in one go: validated first (nothing written on error),
+    then one service.correct_field per changed value (B: new revision, audited), then the analysis restarts."""
+    user = need(user, Role.ACCOUNTANT)
+    case = load_case_for(user, case_id, db)
+    lang = _lang(request, user)
+    back = RedirectResponse(f"/cabinet/cases/{case_id}?doc={doc_id}#photo-{doc_id}", status_code=303)
+    doc = db.get(Document, doc_id)
+    if doc is None or doc.case_id != case.id:
+        raise HTTPException(status_code=404, detail="Pièce introuvable")
+    if case.status == "analyzing":
+        flash(request, "error", t("fl_wait_analysis", lang))
+        return back
+    if len(reason.strip()) < 3:
+        flash(request, "error", t("fl_photo_need_reason", lang))
+        return back
+    typed = {"supplier_name": supplier_name, "invoice_number": invoice_number, "invoice_date": invoice_date,
+             "total_ht": total_ht, "vat_rate": vat_rate, "vat_amount": vat_amount, "total_ttc": total_ttc,
+             "stamp_duty": stamp_duty, "amount_payable": amount_payable}
+    current: dict[str, ExtractedField] = {}
+    for f in db.execute(select(ExtractedField).where(ExtractedField.document_id == doc.id)
+                        .order_by(ExtractedField.id)).scalars():
+        current[f.name] = f   # the latest row per name wins (corrections are new rows)
+
+    errors, changes = [], []
+    for name in PHOTO_FIELDS:
+        value = (typed[name] or "").strip()
+        if not value:
+            continue
+        label = t("f_" + name, lang)
+        old = current.get(name)
+        if name in MONEY_FIELDS:
+            try:
+                mm = parse_tnd(value)
+            except AmountFormatError:
+                errors.append(t("err_amount", lang, field=label, value=value))
+                continue
+            if old is not None and old.value_millimes == mm:
+                continue
+        elif name == "invoice_date":
+            d = checks.parse_date(value)
+            if d is None:
+                errors.append(t("err_date", lang, field=label, value=value))
+                continue
+            value = d.strftime("%d/%m/%Y")
+        elif name == "vat_rate":
+            if checks.parse_rate(value) is None:
+                errors.append(t("err_rate", lang, field=label, value=value))
+                continue
+        if old is not None and name not in MONEY_FIELDS and (old.value_text or "") == value:
+            continue
+        if old is None:
+            errors.append(t("err_no_field", lang, field=label))
+            continue
+        changes.append((old.id, value))
+    if errors:
+        flash(request, "error", " · ".join(errors))
+        return back
+    if not changes:
+        flash(request, "error", t("fl_photo_nothing", lang))
+        return back
+    try:
+        for field_id, value in changes:
+            service.correct_field(db, user, case, field_id, value, reason.strip())
+    except HTTPException as e:
+        db.rollback()
+        flash(request, "error", str(e.detail))
+        return back
+    flash(request, "ok", t("fl_photo_saved", lang, n=len(changes)))
+    _restart_analysis(request, db, user, case, background)
+    return back
+
+
 @router.post("/cabinet/cases/{case_id}/journal/{line_id}/correction", dependencies=[Depends(csrf_protect)])
-def cabinet_correct_journal(case_id: int, line_id: int, request: Request, amount: str = Form(""),
+def cabinet_correct_journal(case_id: int, line_id: int, request: Request, background: BackgroundTasks,
+                            amount: str = Form(""),
                             reason: str = Form(""), user: User | None = Depends(current_user_optional),
                             db: Session = Depends(get_db)):
     """Accountant corrects one journal line: B writes a NEW line (replaces_id), the original stays visible."""
@@ -256,6 +347,7 @@ def cabinet_correct_journal(case_id: int, line_id: int, request: Request, amount
         new = correct_journal_line(db, user, case, line_id, amount.strip(), reason.strip())
         db.commit()
         flash(request, "ok", t("fl_journal_corrected", lang))
+        _restart_analysis(request, db, user, case, background)
         return RedirectResponse(f"/cabinet/cases/{case_id}?journal={new.id}#proof", status_code=303)
     except (HTTPException, ValueError) as e:
         db.rollback()

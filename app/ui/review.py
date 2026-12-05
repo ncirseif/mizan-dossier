@@ -5,7 +5,9 @@ decides whether a payment is justified; it only arranges the evidence so it read
 """
 from __future__ import annotations
 
+import difflib
 import json
+import re
 from dataclasses import dataclass, field
 
 from app.core.contracts import (BankLineOut, CaseView, CheckOut, DocumentOut, FieldOut, JournalLineOut, LinkOut,
@@ -18,6 +20,9 @@ MONEY_FIELDS = {"total_ht", "vat_amount", "total_ttc", "stamp_duty", "amount_pay
 # Fields worth comparing between an invoice and its rectified version
 VERSION_FIELDS = ["invoice_number", "invoice_date", "total_ht", "vat_amount", "total_ttc", "stamp_duty",
                   "amount_payable"]
+# The 9 values the accountant types for a photo the agent could not read (same list as the agent's PHOTO_FIELDS_TO_TYPE)
+PHOTO_FIELDS = ["supplier_name", "invoice_number", "invoice_date", "total_ht", "vat_rate", "vat_amount", "total_ttc",
+                "stamp_duty", "amount_payable"]
 # Severity order for the table: problems first, justified last
 STATUS_ORDER = {"conflict": 0, "missing": 1, "review": 2, None: 3, "justified": 4}
 # Journal (Excel) line statuses decided by B (app.dossiers.journal.check_journal); "ok" / "no_debit" are not problems
@@ -65,6 +70,22 @@ class Step:
     observation: str
     rationale: str | None
     time: str
+    highlight: str | None = None   # "refused" (the code said no) | "journal_open" (Excel gap still open)
+
+
+@dataclass
+class PhotoEntry:
+    doc: DocumentOut
+    fields: list[tuple[str, FieldOut | None]]   # PHOTO_FIELDS in order, current value (None = never read)
+    needed: bool                                # True = the agent asked the firm to type them
+
+
+@dataclass
+class Change:
+    """What changed between the pending proposal and the previous one of the same kind (stale/rejected)."""
+    previous: ProposalOut
+    added: list[str]
+    removed: list[str]
 
 
 @dataclass
@@ -86,7 +107,9 @@ class Review:
     live: list[Step] = field(default_factory=list)
     journal_unmatched: list[JournalLineOut] = field(default_factory=list)  # active lines not compared to a debit
     selected_journal: JournalLineOut | None = None
-    journal_history: list[JournalLineOut] = field(default_factory=list)    # older versions of selected_journal   # steps of the analysis running now (shown as they arrive)
+    journal_history: list[JournalLineOut] = field(default_factory=list)    # older versions of selected_journal
+    photo_entries: list[PhotoEntry] = field(default_factory=list)
+    changes: dict[int, Change] = field(default_factory=dict)               # pending proposal id -> Change   # steps of the analysis running now (shown as they arrive)
 
 
 def _fields_by_doc(view: CaseView) -> dict[int, dict[str, FieldOut]]:
@@ -173,6 +196,58 @@ def _journal_history(line: JournalLineOut, by_id: dict[int, JournalLineOut]) -> 
     return out
 
 
+_REFUSED = re.compile(r"^\s*refus|refusé|rejeté|rejetée|arguments illisibles", re.I)
+_JOURNAL_GAPS = re.compile(r"(\d+)\s*écart\(s\)", re.I)
+
+
+def _highlight(tool: str, observation: str | None) -> str | None:
+    """The two moments the pitch shows: the code refusing the model, and the Excel gap still open.
+    Read from the agent's own trace (tool name + the French summary C writes); nothing is decided here."""
+    obs = observation or ""
+    if tool == "outil_refuse" or _REFUSED.search(obs):
+        return "refused"
+    if tool == "check_journal":
+        m = _JOURNAL_GAPS.search(obs)
+        if m and int(m.group(1)) > 0:
+            return "journal_open"
+    return None
+
+
+def _photo_entries(view: CaseView, fbd: dict[int, dict[str, FieldOut]]) -> list[PhotoEntry]:
+    out = []
+    for d in view.documents:
+        if not (d.mime or "").startswith("image/") or d.status != DocStatus.ACTIVE:
+            continue
+        fm = fbd.get(d.id, {})
+        values = [(n, fm.get(n)) for n in PHOTO_FIELDS]
+        missing = any(f is None or not (f.value_display or f.value_text) for _, f in values)
+        asked = "vérifier" in (d.status_reason or "").lower()
+        if asked or (missing and fm):
+            out.append(PhotoEntry(d, values, needed=True))
+    return out
+
+
+def _changes(pending: list[ProposalOut], older: list[ProposalOut]) -> dict[int, Change]:
+    out = {}
+    for p in pending:
+        prev = max((o for o in older if o.kind == p.kind and o.id != p.id), key=lambda o: o.id, default=None)
+        if prev is None:
+            continue
+        a = [ln.strip() for ln in (prev.subject + "\n" + prev.body).splitlines() if ln.strip()]
+        b = [ln.strip() for ln in (p.subject + "\n" + p.body).splitlines() if ln.strip()]
+        diff = list(difflib.ndiff(a, b))
+        out[p.id] = Change(prev, [ln[2:] for ln in diff if ln.startswith("+ ")][:8],
+                           [ln[2:] for ln in diff if ln.startswith("- ")][:8])
+    return out
+
+
+def _current_run(steps: list[Step]) -> list[Step]:
+    """A re-run keeps the same revision: show only the steps of the run in progress, which starts with
+    read_documents (the agent's first step), not the end of the previous run."""
+    starts = [i for i, s in enumerate(steps) if s.tool == "read_documents"]
+    return steps[starts[-1]:] if starts else steps
+
+
 def build_review(view: CaseView, line_id: int | None, doc_id: int | None,
                  journal_id: int | None = None) -> Review:
     docs = {d.id: d for d in view.documents}
@@ -228,7 +303,7 @@ def build_review(view: CaseView, line_id: int | None, doc_id: int | None,
             inp = {}
         steps.setdefault(s.revision, []).append(Step(
             s.step_no, s.revision, s.tool, _target(inp if isinstance(inp, dict) else {}, docs, lines),
-            s.output_summary, s.rationale, s.created_at.strftime("%H:%M:%S")))
+            s.output_summary, s.rationale, s.created_at.strftime("%H:%M:%S"), _highlight(s.tool, s.output_summary)))
 
     pending = [p for p in view.proposals if p.status == "pending"]
     stale = [p for p in view.proposals if p.status == "stale"]
@@ -239,9 +314,10 @@ def build_review(view: CaseView, line_id: int | None, doc_id: int | None,
                   versions=_versions(view, docs, fbd, link_by_doc),
                   steps_by_rev=sorted(steps.items(), reverse=True), pending=pending, stale=stale[:1],
                   history=history, is_stub=is_stub, docs=docs,
-                  live=steps.get(view.case.revision, []) if view.case.status == "analyzing" else [],
+                  live=_current_run(steps.get(view.case.revision, [])) if view.case.status == "analyzing" else [],
                   journal_unmatched=journal_unmatched, selected_journal=selected_journal,
-                  journal_history=_journal_history(selected_journal, journal_by_id) if selected_journal else [])
+                  journal_history=_journal_history(selected_journal, journal_by_id) if selected_journal else [],
+                  photo_entries=_photo_entries(view, fbd), changes=_changes(pending, stale + history))
 
 
 def client_doc_state(d: DocumentOut) -> str:

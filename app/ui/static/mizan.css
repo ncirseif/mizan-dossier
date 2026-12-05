@@ -308,3 +308,30 @@ html.big main { max-width: none; }
 .jhistory { list-style: none; padding: 0; margin: .4rem 0; }
 .jhistory s { color: var(--ink-2); font-size: 1.05rem; }
 .jcorrect summary { font-weight: 700; cursor: pointer; }
+
+/* ---------- v1.6: the two pitch moments in the trace ---------- */
+.hl { display: inline-flex; gap: .25rem; align-items: center; border-radius: 999px; padding: .1rem .6rem;
+  font-size: .85rem; font-weight: 800; border: 2px solid currentColor; white-space: nowrap; }
+.hl-refused { color: var(--bad); background: var(--bad-bg); }
+.hl-journal { color: var(--warn); background: var(--warn-bg); }
+li.hl-refused { border-inline-start: 4px solid var(--bad); padding-inline-start: .5rem; }
+li.hl-journal_open { border-inline-start: 4px solid var(--warn); padding-inline-start: .5rem; }
+.live-trace li.hl-refused .tick { color: var(--bad); }
+
+/* ---------- Photo entry: photo beside the 9 fields ---------- */
+.photo-entry { border-top: 4px solid var(--warn); }
+.photo-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 1rem; align-items: start; }
+.photo-view img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; }
+.pf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .5rem .8rem; }
+.pf label { display: block; font-weight: 600; font-size: .9rem; }
+.pf input { width: 100%; box-sizing: border-box; }
+@media (max-width: 800px) { .photo-grid { grid-template-columns: 1fr; } }
+
+/* ---------- Decision panel: what changed since the previous proposal ---------- */
+.changes { margin: .4rem 0 .8rem; }
+.changes summary { font-weight: 700; cursor: pointer; }
+.diff { list-style: none; padding: 0; margin: .4rem 0; font-size: .95rem; }
+.diff li { padding: .15rem .5rem; border-radius: 4px; margin: .1rem 0; }
+.diff .ins { background: var(--ok-bg); color: var(--ok); }
+.diff .del { background: var(--bad-bg); color: var(--bad); }
+.prio-why { color: var(--bad); font-weight: 700; margin-top: .2rem; }
