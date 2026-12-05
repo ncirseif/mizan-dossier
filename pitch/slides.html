@@ -335,27 +335,26 @@
       border: 1px solid var(--border);
       border-left: 6px solid var(--brand);
       border-radius: 10px;
-      padding: 18px 20px;
+      padding: 15px 18px;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 5px;
     }
 
-    .trust-item.full {
-      grid-column: 1 / -1;
+    .trust-item.highlight {
       border-left-color: var(--ok);
       background: var(--ok-bg);
     }
 
     .trust-item strong {
-      font-size: 19px;
+      font-size: 18px;
       color: var(--ink);
     }
 
     .trust-item span {
-      font-size: 17px;
+      font-size: 16px;
       color: var(--muted);
-      line-height: 1.35;
+      line-height: 1.32;
     }
 
     footer.slide-foot {
@@ -606,13 +605,17 @@
           </div>
           <div class="trust-item">
             <strong>Données envoyées à l'IA masquées et visibles</strong>
-            <span>Matricule fiscal, RIB, téléphone et adresse sont masqués avant appel API et consultables sur <code>/cabinet/sent-data</code>.</span>
+            <span>Matricule fiscal, RIB, téléphone et adresse sont masqués avant envoi au modèle et consultables sur <code>/cabinet/sent-data</code>.</span>
+          </div>
+          <div class="trust-item">
+            <strong>Modèle IA local (Ollama) : les pièces ne quittent pas le cabinet</strong>
+            <span>Inférence locale gratuite sur notre réseau privé : aucune donnée client ne sort sur Internet.</span>
           </div>
           <div class="trust-item">
             <strong>Journal d'audit infalsifiable</strong>
-            <span>Chaîne de hachage SHA-256 vérifiable à tout moment ; détection immédiate en cas de modification.</span>
+            <span>Chaîne de hachage SHA-256 vérifiable à tout moment sur <code>/cabinet/security</code> ; détection immédiate en cas de modification.</span>
           </div>
-          <div class="trust-item full">
+          <div class="trust-item highlight">
             <strong>Données 100 % fictives &amp; zéro secret dans le dépôt</strong>
             <span>Entreprises « Démo », matricules 999xxxx, aucune clé API ni mot de passe dans Git ; bascule automatique en revue manuelle si l'IA est indisponible.</span>
           </div>

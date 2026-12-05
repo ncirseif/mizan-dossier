@@ -73,14 +73,14 @@ Rôles sur scène :
 
 ---
 
-### 5:15 – 6:00 · A (Sécurité, confidentialité et audit) — Slide 5 (ou écrans audit / sent-data)
+### 5:15 – 6:00 · A (Sécurité, confidentialité et audit) — Slide 5 (écrans `/cabinet/sent-data` et `/cabinet/security`)
 > « Trois garanties techniques protègent le cabinet et ses clients.
 >
-> D'abord, la transparence vers l'IA : sur `/cabinet/sent-data`, on voit exactement ce qui part vers l'API Claude. Les identifiants sensibles — matricule fiscal, RIB, téléphone, adresse — sont masqués avant l'envoi, et toutes nos données sont 100 % fictives.
+> D'abord, la transparence vers l'IA : sur `/cabinet/sent-data`, on voit exactement ce qui part vers le modèle d'IA. Le modèle tourne en local sur notre réseau privé : aucune donnée ne sort sur Internet. Les identifiants sensibles — matricule fiscal, RIB, téléphone, adresse — sont masqués avant l'envoi, et toutes nos données sont 100 % fictives.
 >
 > Ensuite, la protection contre les décisions périmées : chaque proposition est liée à une révision du dossier et à une empreinte de contenu. Si le client ajoute une pièce entre-temps, l'ancienne approbation est refusée en `409`. Et un double clic sur *Approuver* ne crée toujours qu'un seul message.
 >
-> Enfin, chaque action — y compris une tentative d'injection cachée dans un PDF — est tracée dans un journal d'audit chaîné par hachage SHA-256 : on vérifie à l'écran que la **chaîne est intègre**. »
+> Enfin, sur `/cabinet/security`, chaque action — y compris une tentative d'injection cachée dans un PDF — est tracée dans un journal d'audit chaîné par hachage SHA-256. *(Cliquer sur « Simuler une modification frauduleuse »)* La chaîne détecte immédiatement l'altération sur la copie, tout en gardant le journal réel intact. »
 
 ---
 
@@ -144,7 +144,7 @@ Rôles sur scène :
   Parce qu'un LLM peut halluciner une addition ou se laisser piéger par une facture erronée comme `A-103`. Chez nous, le LLM extrait les champs avec preuve (`page` + `citation`) et rédige en français/arabe/darija, mais toute l'arithmétique en millimes entiers et la décision (`justifié / manquant / écart`) sont exécutées par du code Python déterministe et testé (`checks.py`).
 
 - **Juré Marketing / Business — « Pourquoi 60 TND/mois pour 30 dossiers, et comment convaincre un cabinet tunisien ? »**
-  C'est 2 TND par dossier et par mois — inférieur au coût d'une dizaine de minutes de collaborateur. Les appels API sur du texte court coûtent quelques millimes par dossier, ce qui laisse une marge saine. L'argument d'adoption n'est pas « l'IA », mais un pilote gratuit d'un mois sur 1 collaborateur sans changer son logiciel comptable (export CSV).
+  C'est 2 TND par dossier et par mois — inférieur au coût d'une dizaine de minutes de collaborateur. Comme l'inférence tourne sur un modèle local Ollama gratuit sur le réseau du cabinet, le coût marginal par dossier reste quasi nul, ce qui laisse une marge saine. L'argument d'adoption n'est pas « l'IA », mais un pilote gratuit d'un mois sur 1 collaborateur sans changer son logiciel comptable (export CSV).
 
 - **Juré Expert-comptable — « Le contrôle du matricule fiscal garantit-il que le fournisseur existe, et comment gérez-vous la retenue à la source ? »**
   Non, nous sommes honnêtes : `MF_FORMAT` ne vérifie que la structure (`7 chiffres + 3 lettres + 3 chiffres`), pas l'existence légale auprès du RNE ou de la DGI. De même, les frais bancaires sont classés hors périmètre, et si une retenue à la source crée un écart entre net facture et virement, Mizan le signale en *Écart / À vérifier* pour que le comptable tranche.
