@@ -1,63 +1,57 @@
-# Mission suivante — Bilel (C · agent IA) · à partir de mizan-v1.4
+# Mission suivante — Bilel (C · agent IA) · à partir de mizan-v1.6 · livraison 23:00
 
-**Repars de `mizan-v1.4.zip`** (nouveau dossier, recopie ton `.env`). **Pas v1.3** : v1.3 contient ton ancien
-`app/agent` (avant ta version 20:45). Tu possèdes `app/agent/` et `tests/agent/`.
+Ton zip 21:22 est fusionné (163 tests) et **le parcours complet du cahier passe avec ton modèle** : voir
+`team/ETAT-2130.md`. Bravo. Repars de **mizan-v1.6** (recopie ton `.env`). Tu possèdes `app/agent/`, `tests/agent/`.
 
-## Déjà fait et validé (test réel depuis le laptop de Saif, ton Ollama 172.23.0.64)
-- **Vitesse : 25 s et 24 s par analyse** (avant 62 / 59 s). Résultats exacts : 1/3 → relance (239,000 + écart
-  100,000) → réponse client → 3/3 → synthèse, total payé 2 026,000 TND. ✅
-- Étapes enregistrées une par une (trace en direct), factures lues 2 par 2, parseur seul quand tout est confirmé,
-  sortie structurée, message hybride vérifié (l'IA écrit l'intro, le code met les faits). ✅
+## 1. Trois défauts vus dans le test complet (priorité)
+1. **Photo « à vérifier » ≠ photo illisible.** Après dépôt de `Photo_facture_Sahel.jpg` (aucun modèle de vision),
+   la relance dit « Pièce Photo_facture_Sahel.jpg illisible : merci d'envoyer une copie lisible ». Faux : la photo
+   attend la saisie du cabinet. → aucune demande au client pour cette photo ; la ligne 239,000 reste « à vérifier
+   — photo reçue, saisie du cabinet attendue » (trace claire). « Copie lisible » seulement pour une vraie photo
+   illisible (`demo/tests/` photo floue).
+2. **Sujet** : jamais le texte brut du client (« Choufli novembre »). Sujet construit par le code selon le type
+   + période (« Pièces manquantes et écarts — novembre 2026 », « Journal des achats à corriger — novembre 2026 »,
+   « Dossier complet — novembre 2026 »), dans la langue du dossier. Le modèle peut proposer, le code valide.
+3. **Synthèse** : les totaux apparaissent deux fois (intro du modèle + ligne du code). Pour la synthèse,
+   `verify_intro` refuse tout montant dans l'intro (le code met les totaux).
 
-## 1. Livraison 22:00 — photo A-102 (cahier : « Sami dépose une photo A-102… après revue, deux paiements cohérents »)
-`MIZAN_VISION_MODEL` est vide sur le laptop de Saif. Vérifie et rends propre ce parcours :
-1. Photo `demo/02-reponse/Photo_facture_Sahel.jpg` seule → la pièce passe « à vérifier » (pas « justifié »), la
-   trace dit clairement « photo : aucun modèle de vision local, saisie par l'expert demandée » et l'agent ne
-   l'envoie à aucun modèle.
-2. L'expert corrige les champs de la photo (fournisseur, n°, date, HT, TVA, timbre, net) avec
-   `app.dossiers.service.correct_field` → nouvelle analyse → les champs `manual` sont utilisés (jamais écrasés)
-   → la ligne 239,000 devient **justifiée → 2/3**.
-3. Puis le PDF `Facture_A-102_Sahel.pdf` → reconnu comme **la même facture** (doublon) → **reste 2/3**, jamais compté deux fois.
-4. Option si le temps le permet : essaie `ollama pull qwen2.5vl:7b` + `MIZAN_VISION_MODEL=qwen2.5vl:7b` ; garde-le
-   seulement si la photo est lue correctement en < 30 s et que qwen3:8b reste rapide (6 Go de VRAM).
-   Sinon on assume « saisie par l'expert » : c'est exactement la « revue » du cahier.
+## 2. Robustesse à montrer au jury (avec le vrai modèle, noter les résultats dans REQUESTS-C.md)
+- Coupe Ollama **pendant** une analyse → revue manuelle, liens déjà calculés conservés, relance l'analyse quand le
+  modèle revient → même résultat.
+- Un document déposé **pendant** l'analyse → l'ancienne analyse ne publie rien sur la révision remplacée.
+- Dossier de **Leila** (compte `leila`, langue `ar`) : demande en arabe → relance 100 % arabe.
+- **Coût** (pour Ilyes) : par analyse, nombre d'appels modèle + tokens entrée/sortie (champ `usage` de la réponse
+  Ollama) → total pour le parcours complet. Ollama local = 0 TND d'API ; donne aussi l'équivalent si on passait
+  par une API payante (tokens × tarif public, source citée).
 
-## 2. Livraison 22:00 — essais avec le vrai modèle (note chaque résultat dans REQUESTS-C.md)
-`demo/tests/` : injection A-201 (zéro effet + alerte `DOC_INSTRUCTIONS_IGNORED`) · ambigu M-1/M-2 (revue, pas de
-choix au hasard) · facture de décembre (hors période) · photo illisible (copie lisible demandée) · une demande en
-arabe et une en anglais (relance dans la langue du dossier, F12) · une période ambiguë (« le mois dernier ») →
-clarification (F2). Note : `check_llm.py` a classé « chnouma les factures elli ne9sin » en `vat` alors que la
-boucle complète trouve bien `missing_documents` — vérifie que la boucle reste fiable sur 3 formulations darija.
-
-## 3. Livraison 00:30 — journal Excel (contrat : `docs/CONTRACT.md` §6)
-1. `ingest.py` : lire le XLSX journal (openpyxl) → lignes `{sheet, cell, row_index, op_date, supplier, reference,
-   raw_amount, amount_millimes, currency}` ; montant via `app.core.money.parse_tnd` ; ambigu → `None`.
-   Puis `app.dossiers.journal.import_journal(...)` de 7nech (avec `getattr` tant qu'il n'existe pas).
-2. Après les liens : `app.dossiers.journal.check_journal(db, case)` ; trace `read_journal` / `check_journal`.
-3. **Décision agentique du cahier :** 3/3 justifiés **mais** `journal_open > 0` → `propose_reminder` qui demande
-   SEULEMENT le journal corrigé (cite journal 696,000 vs débit 596,000, écart 100,000). Jamais `propose_summary`
-   tant qu'un écart journal est ouvert. Après `journal_achats_novembre_v2.xlsx` → synthèse.
-4. Fichiers : `demo/01-depart/journal_achats_novembre.xlsx`, `demo/02-reponse/journal_achats_novembre_v2.xlsx`,
-   `demo/tests/journal_ligne_dupliquee.xlsx`.
+## 3. Captures d'écran avec le VRAI modèle (pour les slides d'Ilyes) — à faire faire par ton Claude
+Toi seul as le modèle en local : lance l'application sur TON laptop avec `MIZAN_LLM_BASE_URL=http://127.0.0.1:11434/v1`
+(base neuve : `MIZAN_DATA_DIR=data-captures`, `python -m app.seed_demo`, `python -m uvicorn app.main:app --port 8000`),
+puis demande à ton Claude d'utiliser **Claude in Chrome** sur `http://127.0.0.1:8000` (mots de passe :
+`data-captures/demo_credentials.txt`, ne jamais les mettre dans une capture ni dans un fichier envoyé).
+Fenêtre 1600×900, zoom 125 %. Rejouer le parcours de `team/ETAT-2130.md` et capturer en PNG :
+1. `01-revue-1sur3.png` — revue cabinet « 1 paiement justifié sur 3 », ligne CAP sélectionnée, preuve à droite (696,000).
+2. `02-trace-agent.png` — « Ce que l'agent a fait », avec un refus du code (`outil_refuse` ou proposition prématurée).
+3. `03-decision-relance.png` — panneau de décision : destinataire, révision, brouillon citant 239,000 et 100,000.
+4. `04-boite-client.png` — portail de Sami (mobile 390×844) avec la relance reçue.
+5. `05-photo-a-verifier.png` puis `06-revue-2sur3.png` — photo à vérifier, puis 2/3 après saisie.
+6. `07-3sur3-journal-ouvert.png` — 3/3 + « 1 écart du journal ouvert », preuve « Achats novembre · D4 ».
+7. `08-synthese-2026.png` — synthèse 2 026,000 TND approuvée, statut terminé.
+8. `09-donnees-envoyees.png` — page « Données envoyées au modèle » (masquage visible).
+9. `10-securite.png` — `/cabinet/security` après « simuler une altération ».
+Envoie un zip `captures-C.zip` (dossier `captures/`) **directement à Ilyes**, copie à Saif.
 
 ## Prompt à coller dans Claude Code
 ```
-Tu es Bilel (C, agent IA) du projet Mizan. Lis CLAUDE.md, docs/CONTRACT.md (§6 journal) et team/NEXT-Bilel-C.md.
+Tu es Bilel (C, agent IA) du projet Mizan. Lis CLAUDE.md, team/ETAT-2130.md et team/NEXT-Bilel-C.md.
 Tu ne modifies que app/agent/ et tests/agent/ ; tout besoin ailleurs va dans REQUESTS-C.md.
-La vitesse est faite (25 s par analyse) : ne la casse pas, mesure-la encore à la fin.
-Dans l'ordre :
-1. Parcours photo A-102 sans modèle de vision : « à vérifier » + trace claire, correction manuelle par l'expert
-   (correct_field) utilisée à l'analyse suivante -> 2/3 ; puis le PDF A-102 = doublon -> reste 2/3. Tests pytest.
-2. Essais demo/tests/ avec le vrai modèle (injection, ambigu M-1/M-2, décembre, photo illisible, arabe, anglais,
-   période ambiguë, 3 formulations darija) ; corrige ce qui échoue ; résultats dans REQUESTS-C.md.
-3. Journal Excel (§6) : lecture XLSX avec cellule source, import_journal / check_journal de 7nech via getattr,
-   et la décision « 3/3 mais écart journal -> relance du journal seul ; après journal v2 -> synthèse ». Tests avec
-   le faux modèle (tests/agent/fakes.py).
-Après chaque étape : python -m pytest -q. Résume : fait, fichiers, commande, résultat, latence.
+1. Corrige les 3 défauts de la section 1 (photo à vérifier ≠ illisible, sujet construit par le code, totaux
+   jamais dans l'intro de la synthèse), avec un test pytest pour chacun (faux modèle, tests/agent/fakes.py).
+2. Essais de robustesse de la section 2 avec le vrai modèle (127.0.0.1:11434) ; résultats + coût/tokens dans REQUESTS-C.md.
+3. python -m pytest -q, puis relance le parcours complet avec le vrai modèle et donne la durée de chaque analyse.
+4. Captures (section 3) : lance l'app sur 127.0.0.1:8000 avec une base neuve data-captures, utilise Claude in
+   Chrome pour rejouer le parcours et enregistrer les 10 PNG listés dans captures/ (aucun mot de passe visible).
+Résume : fait, fichiers, commande, résultat, latence.
 ```
 
-## Le soir de la démo
-Laptop branché, veille désactivée, Ollama ouvert, modèle préchargé, même Wi-Fi que Saif (ou son hotspot).
-Si ton IP change : donne la nouvelle à Saif.
-
-**Zips :** `scripts\pack.ps1 -Member C` → à Saif à **22:00** (photo + essais) puis **00:30** (journal).
+**Zips :** `scripts\pack.ps1 -Member C` → Saif à **23:00** ; `captures-C.zip` → Ilyes dès que prêt (avant 23:30).

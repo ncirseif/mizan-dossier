@@ -7,3 +7,5 @@ data/
 dist/
 *.sqlite3*
 .claude/settings.local.json
+data-captures/
+captures/
