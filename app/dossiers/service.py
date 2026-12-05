@@ -230,7 +230,8 @@ def relaunch_analysis(db: Session, user: User | None, case: Case, background) ->
     return CaseStatus.ANALYZING
 
 
-CABINET_PREFIX = "À vérifier par le cabinet"   # how the agent says « nothing to ask the client » (C, v1.8)
+CABINET_PREFIX = "À vérifier par le cabinet"   # how the agent says « nothing to ask the client » (C, v1.8, ok=False)
+CABINET_PREFIXES = (CABINET_PREFIX, "En attente de la décision du cabinet")   # C 00:09: same meaning, ok=True
 
 
 def cabinet_waiting_reason(db: Session, case: Case, outcome: AnalysisOutcome | None = None) -> str | None:
@@ -238,7 +239,7 @@ def cabinet_waiting_reason(db: Session, case: Case, outcome: AnalysisOutcome | N
     e.g. « Version à confirmer : A-103 ou A-103-R ». None otherwise. Facts come from plain code (pending versions);
     the agent's own « À vérifier par le cabinet : … » outcome is accepted too (photo to type in). A model failure
     (outcome.ok False for another reason) is NOT a cabinet wait: it stays manual_review."""
-    agent_says = bool(outcome and not outcome.ok and (outcome.error or "").startswith(CABINET_PREFIX))
+    agent_says = bool(outcome and (outcome.error or "").startswith(CABINET_PREFIXES))
     if outcome is not None and not outcome.ok and not agent_says:
         return None
     parts = []
