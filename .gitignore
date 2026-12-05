@@ -1,4 +1,4 @@
-.venv/
+﻿.venv/
 __pycache__/
 *.pyc
 .pytest_cache/
@@ -7,5 +7,5 @@ data/
 dist/
 *.sqlite3*
 .claude/settings.local.json
-data-captures/
-captures/
+/data-captures/
+/captures/
