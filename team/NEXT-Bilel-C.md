@@ -21,8 +21,9 @@ modèle : motif « trop long, une phrase d'intro suffit » → intro plus courte
 
 ## 3. Le lot de 25 paiements (`demo/batch/`) avec le vrai modèle — c'est la base du chiffre « impact »
 - Lance le lot complet, mesure : durée totale, durée par analyse, nombre d'appels, tokens.
-- Compare chaque ligne à la vérité attendue (`demo/batch/` + `pitch/verite.md` si présente) : justifiés / manquants
-  / écarts attendus vs obtenus. Toute différence = bug à corriger ou à noter.
+- Il n'y a **pas de fichier de vérité** pour le lot (seulement le CSV de 25 lignes + 24 PDF) : construis d'abord
+  `tests/agent/batch_truth.json` à la main/script à partir des PDF et du CSV (ligne → facture attendue → statut attendu),
+  puis compare : justifiés / manquants / écarts attendus vs obtenus. Toute différence = bug à corriger ou à noter.
 - Si l'analyse dépasse ~3 min : extraction en parallèle limitée, et rien envoyé au modèle pour les champs confirmés.
 
 ## 4. Essais de recette avec le vrai modèle (résultats dans REQUESTS-C.md, une ligne par essai)
