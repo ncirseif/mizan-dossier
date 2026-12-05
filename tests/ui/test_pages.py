@@ -161,7 +161,8 @@ def test_arabic_is_rtl_and_english_translated(clients, db, seeded):
     case = build_demo_case(db, seeded["users"]["sami"])
     expert = clients["expert"][0]
     ar = expert.get(f"/cabinet/cases/{case.id}?lang=ar").text
-    assert 'dir="rtl"' in ar and "دفعة مبررة من أصل" in ar and "500,000 + 95,000 = 595,000" in ar
+    assert 'dir="rtl"' in ar and "الدفعات المبررة:" in ar and "500,000 + 95,000 = 595,000" in ar
+    assert "فارق" in ar and "قيد التحليل" not in ar  # conflict wording; case is not analyzing
     en = expert.get(f"/cabinet/cases/{case.id}?lang=en").text
     assert 'lang="en"' in en and "payment justified out of" in en and "Reading the invoice" in en
 
@@ -196,3 +197,62 @@ def test_document_name_is_escaped_in_review_table(clients, db, seeded):
     db.commit()
     html = clients["expert"][0].get(f"/cabinet/cases/{case.id}").text
     assert "<img src=x" not in html and "&lt;img src=x onerror=alert(1)&gt;_<wbr>A.pdf" in html
+
+
+def test_ai_unavailable_is_shown_when_llm_not_used(clients, db, seeded, monkeypatch):
+    """CaseSummary.llm_used == False (filled by B) -> « IA indisponible » on the review screen and the queue."""
+    from app.dossiers import service
+    case = build_demo_case(db, seeded["users"]["sami"])
+    real_view, real_list = service.build_case_view, service.list_cases
+
+    def view_down(*a, **kw):
+        v = real_view(*a, **kw)
+        v.case.llm_used = False
+        return v
+
+    def list_down(*a, **kw):
+        out = real_list(*a, **kw)
+        for c in out:
+            c.llm_used = False
+        return out
+
+    expert = clients["expert"][0]
+    assert "IA indisponible" not in expert.get(f"/cabinet/cases/{case.id}").text   # None = unknown: no alarm
+    monkeypatch.setattr(service, "build_case_view", view_down)
+    monkeypatch.setattr(service, "list_cases", list_down)
+    assert "IA indisponible" in expert.get(f"/cabinet/cases/{case.id}").text
+    assert "IA indisponible" in expert.get("/cabinet").text
+    assert "الذكاء الاصطناعي غير متاح" in expert.get(f"/cabinet/cases/{case.id}?lang=ar").text
+
+
+def test_decision_during_analysis_says_wait_not_stale(clients, db, seeded, monkeypatch):
+    """B's 409 « Analyse en cours : attendez la fin » must not be shown as « périmée, rechargez »."""
+    from app.dossiers import service
+    case = build_demo_case(db, seeded["users"]["sami"])
+    expert = clients["expert"][0]
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    pid = re.search(r'/proposals/(\d+)"', html).group(1)
+    h = re.search(r'name="seen_content_hash" value="([0-9a-f]+)"', html).group(1)
+
+    def busy(*a, **kw):
+        raise service.Conflict("Analyse en cours : attendez la fin")
+    monkeypatch.setattr(service, "decide", busy)
+    r = expert.post(f"/cabinet/cases/{case.id}/proposals/{pid}",
+                    data={"csrf_token": _form_token(html), "seen_content_hash": h, "action": "approve"})
+    flash = re.search(r'<div class="flash ([a-z]+)"[^>]*>(.*?)</div>', r.text, re.S)
+    assert flash.group(1) == "error" and "attendez la fin" in flash.group(2)
+
+
+def test_approved_export_offers_csv_and_excel(clients, db, seeded):
+    case = build_demo_case(db, seeded["users"]["sami"])
+    expert = clients["expert"][0]
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    expert.post(f"/cabinet/cases/{case.id}/export", data={"csrf_token": _form_token(html)})
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    pid = re.findall(r'/proposals/(\d+)"', html)[0]
+    form = html[html.index(f"/proposals/{pid}\""):]
+    h = re.search(r'name="seen_content_hash" value="([0-9a-f]+)"', form).group(1)
+    r = expert.post(f"/cabinet/cases/{case.id}/proposals/{pid}",
+                    data={"csrf_token": _form_token(html), "seen_content_hash": h, "action": "approve"})
+    assert "Export comptable prêt" in r.text
+    assert re.search(r'/exports/\d+">CSV</a>', r.text) and re.search(r'/exports/\d+\?format=xlsx">Excel</a>', r.text)

@@ -12,6 +12,7 @@
 <section class="card hero" aria-labelledby="hero-title">
   <div class="hero-main">
     <h1 id="hero-title" class="headline">
+      {%- if lang == 'ar' %}<span class="headline-text">{{ t('justified_lead', lang) }}</span>{% endif %}
       <span class="giant num {{ 'none' if not k.bank_lines_in_scope else ('ok' if k.justified == k.bank_lines_in_scope else '') }}">{{ k.justified }}</span>
       <span class="headline-text">{{ t('justified_of_1' if k.justified <= 1 else 'justified_of_n', lang) }}</span>
       <span class="giant num">{{ k.bank_lines_in_scope }}</span>
@@ -34,6 +35,9 @@
   {% if c.status == 'analyzing' %}
     <div class="state state-info" role="status"><span class="spinner" aria-hidden="true"></span>
       <div><strong>{{ t('analyzing_title', lang) }}</strong><br>{{ t('analyzing_text', lang) }}</div></div>
+  {% elif c.llm_used == false %}
+    <div class="state state-bad" role="alert"><span class="state-icon" aria-hidden="true">⚠</span>
+      <div><strong>{{ t('ai_down_title', lang) }}</strong>{% if c.status_reason %} — {{ c.status_reason }}{% endif %}<br>{{ t('ai_down_text', lang) }}</div></div>
   {% elif c.status == 'manual_review' %}
     <div class="state state-warn" role="alert"><span class="state-icon" aria-hidden="true">✋</span>
       <div><strong>{{ t('manual_title', lang) }}</strong>{% if c.status_reason %} — {{ c.status_reason }}{% endif %}<br>{{ t('manual_text', lang) }}</div></div>
@@ -168,7 +172,8 @@
       {% endif %}
       {% if exports %}
       <h3>{{ t('exports', lang) }}</h3>
-      <ul class="history">{% for e in exports %}<li>⇩ <a href="/api/cases/{{ c.id }}/exports/{{ e.id }}">{{ t('download', lang) }} {{ e.filename }}</a></li>{% endfor %}</ul>
+      <ul class="history">{% for e in exports %}<li>⇩ {{ e.filename }} · <a href="/api/cases/{{ c.id }}/exports/{{ e.id }}">CSV</a>
+        · <a href="/api/cases/{{ c.id }}/exports/{{ e.id }}?format=xlsx">Excel</a></li>{% endfor %}</ul>
       {% endif %}
     </section>
 

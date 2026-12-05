@@ -12,9 +12,9 @@ _T: dict[str, tuple[str, str, str]] = {
     "login": ("Connexion", "Sign in", "تسجيل الدخول"),
     "username": ("Identifiant", "Username", "اسم المستخدم"),
     "password": ("Mot de passe", "Password", "كلمة المرور"),
-    "logout": ("Déconnexion", "Sign out", "خروج"),
+    "logout": ("Déconnexion", "Sign out", "تسجيل الخروج"),
     "login_error": ("Identifiant ou mot de passe incorrect.", "Wrong username or password.",
-                    "اسم المستخدم أو كلمة المرور غير صحيحة."),
+                    "اسم المستخدم أو كلمة المرور غير صحيح."),
     "login_locked": ("Trop de tentatives. Réessayez dans 5 minutes.", "Too many attempts. Try again in 5 minutes.",
                      "محاولات كثيرة. أعد المحاولة بعد 5 دقائق."),
     "demo_note": ("Données entièrement fictives — démonstration INSIGHT 2.0.",
@@ -30,8 +30,8 @@ _T: dict[str, tuple[str, str, str]] = {
     "st_received": ("Reçu", "Received", "تم الاستلام"),
     "st_waiting_documents": ("En attente de pièces", "Waiting for documents", "في انتظار الوثائق"),
     "st_waiting_validation": ("En attente de validation", "Waiting for validation", "في انتظار المصادقة"),
-    "st_done": ("Terminé", "Done", "منتهي"),
-    "st_analyzing": ("Analyse en cours", "Analyzing", "جاري التحليل"),
+    "st_done": ("Terminé", "Done", "مكتمل"),
+    "st_analyzing": ("Analyse en cours", "Analyzing", "قيد التحليل"),
     "st_manual_review": ("Revue manuelle", "Manual review", "مراجعة يدوية"),
 
     # ---- Client portal
@@ -55,10 +55,10 @@ _T: dict[str, tuple[str, str, str]] = {
     "inbox": ("Messages du cabinet", "Messages from the firm", "رسائل المكتب"),
     "no_messages": ("Aucun message pour l'instant. Vous serez prévenu ici dès que le cabinet aura validé une réponse.",
                     "No message yet. You will see the firm's validated answer here.",
-                    "لا توجد رسائل حاليا. ستظهر هنا إجابة المكتب بعد المصادقة عليها."),
+                    "لا توجد رسائل حاليًا. ستظهر هنا إجابة المكتب بعد المصادقة عليها."),
     "no_cases": ("Aucun dossier pour l'instant. Écrivez votre demande et joignez vos pièces ci-dessus.",
                  "No file yet. Write your request and attach your documents above.",
-                 "لا يوجد ملف حاليا. اكتب طلبك وأرفق وثائقك أعلاه."),
+                 "لا يوجد ملف حاليًا. اكتب طلبك وأرفق وثائقك أعلاه."),
     "documents": ("Pièces reçues", "Documents received", "الوثائق المستلمة"),
     "case_no": ("Dossier n° {id}", "File #{id}", "الملف رقم {id}"),
     "open": ("Ouvrir", "Open", "فتح"),
@@ -91,7 +91,7 @@ _T: dict[str, tuple[str, str, str]] = {
 
     # ---- Flash messages
     "fl_files_received": ("{n} pièce(s) reçue(s) : examen en cours.", "{n} document(s) received: being checked.",
-                          "تم استلام {n} وثيقة: جاري الفحص."),
+                          "تم استلام {n} وثيقة: الفحص قيد الإنجاز."),
     "fl_no_file": ("Aucun fichier reçu. Choisissez au moins un fichier.", "No file received. Choose at least one file.",
                    "لم يتم استلام أي ملف. اختر ملفا واحدا على الأقل."),
     "fl_refused": ("« {name} » refusé : {reason}", "“{name}” refused: {reason}", "« {name} » مرفوض: {reason}"),
@@ -107,6 +107,9 @@ _T: dict[str, tuple[str, str, str]] = {
     "fl_field_corrected": ("Champ corrigé. Relancez l'analyse pour mettre à jour les contrôles.",
                            "Field corrected. Run the analysis again to update the checks.",
                            "تم تصحيح الحقل. أعد التحليل لتحديث عمليات التحقق."),
+    "fl_wait_analysis": ("⏳ Analyse en cours : attendez la fin, la page se met à jour toute seule.",
+                         "⏳ Analysis running: wait for it to finish, the page refreshes by itself.",
+                         "⏳ التحليل قيد التنفيذ: انتظر انتهاءه، يتم تحديث الصفحة تلقائيًا."),
     "fl_analysis_started": ("Analyse lancée.", "Analysis started.", "بدأ التحليل."),
 
     # ---- Cabinet queue
@@ -121,8 +124,9 @@ _T: dict[str, tuple[str, str, str]] = {
                      "تحديث تلقائي أثناء التحليل…"),
 
     # ---- Cabinet review: headline
-    "justified_of_1": ("paiement justifié sur", "payment justified out of", "دفعة مبررة من أصل"),
-    "justified_of_n": ("paiements justifiés sur", "payments justified out of", "دفعات مبررة من أصل"),
+    "justified_of_1": ("paiement justifié sur", "payment justified out of", "من أصل"),
+    "justified_of_n": ("paiements justifiés sur", "payments justified out of", "من أصل"),
+    "justified_lead": ("Paiements justifiés :", "Justified payments:", "الدفعات المبررة:"),
     "docs_received": ("pièce(s) reçue(s)", "document(s) received", "وثيقة مستلمة"),
     "revision": ("révision", "revision", "المراجعة"),
     "period_unknown": ("période à préciser", "period to clarify", "فترة يجب تحديدها"),
@@ -134,7 +138,7 @@ _T: dict[str, tuple[str, str, str]] = {
     "sent_data": ("Données envoyées à l'IA", "Data sent to the AI", "البيانات المرسلة إلى الذكاء الاصطناعي"),
 
     # ---- Cabinet review: states
-    "analyzing_title": ("Analyse en cours…", "Analysis in progress…", "جاري التحليل…"),
+    "analyzing_title": ("Analyse en cours…", "Analysis in progress…", "قيد التحليل…"),
     "analyzing_text": ("L'agent lit les pièces et rapproche les débits. La page se met à jour toute seule.",
                        "The agent is reading the documents and matching the debits. This page refreshes by itself.",
                        "يقرأ الوكيل الوثائق ويطابق المدفوعات. يتم تحديث الصفحة تلقائيا."),
@@ -164,7 +168,7 @@ _T: dict[str, tuple[str, str, str]] = {
     "no_doc": ("aucune pièce", "no document", "لا توجد وثيقة"),
     "lk_justified": ("Justifié", "Justified", "مبرر"),
     "lk_missing": ("Pièce manquante", "Missing document", "وثيقة ناقصة"),
-    "lk_conflict": ("Écart", "Mismatch", "فرق"),
+    "lk_conflict": ("Écart", "Mismatch", "فارق"),
     "lk_review": ("À vérifier", "To check", "للتحقق"),
 
     # ---- Cabinet review: proof panel
@@ -233,7 +237,7 @@ _T: dict[str, tuple[str, str, str]] = {
     "reject_ph": ("Ex. : montant à revoir avec le client", "E.g.: amount to review with the client",
                   "مثال: مبلغ يجب مراجعته مع العميل"),
     "no_pending": ("Aucune proposition en attente.", "No proposal waiting.", "لا يوجد اقتراح في الانتظار."),
-    "stale": ("Périmée", "Stale", "منتهية الصلاحية"),
+    "stale": ("Périmée", "Stale", "ملغاة: تغيّر الملف"),
     "stale_text": ("Le dossier a changé depuis cette proposition : rechargez.",
                    "The file changed since this proposal: reload.", "تغير الملف منذ هذا الاقتراح: أعد التحميل."),
     "reload": ("↻ Recharger", "↻ Reload", "↻ إعادة التحميل"),
@@ -241,7 +245,7 @@ _T: dict[str, tuple[str, str, str]] = {
     "ps_approved": ("Approuvée", "Approved", "مصادق عليه"),
     "ps_rejected": ("Refusée", "Rejected", "مرفوض"),
     "ps_pending": ("En attente", "Pending", "في الانتظار"),
-    "ps_stale": ("Périmée", "Stale", "منتهية الصلاحية"),
+    "ps_stale": ("Périmée", "Stale", "ملغاة"),
     "exports": ("Exports approuvés", "Approved exports", "التصديرات المصادق عليها"),
     "download": ("Télécharger", "Download", "تنزيل"),
 
@@ -251,9 +255,9 @@ _T: dict[str, tuple[str, str, str]] = {
     "old_version": ("Ancienne", "Old", "القديمة"),
     "new_version": ("Nouvelle", "New", "الجديدة"),
     "cons_resolved": ("Écart résolu : la nouvelle version correspond au débit.",
-                      "Mismatch resolved: the new version matches the debit.", "تم حل الفرق: النسخة الجديدة تطابق الدفع."),
+                      "Mismatch resolved: the new version matches the debit.", "تم حل الفارق: النسخة الجديدة تطابق الدفع."),
     "cons_still_conflict": ("Écart toujours présent avec la nouvelle version.", "Mismatch still present with the new version.",
-                            "الفرق لا يزال قائما مع النسخة الجديدة."),
+                            "الفارق لا يزال قائمًا مع النسخة الجديدة."),
     "cons_pending": ("Nouvelle version pas encore rapprochée : relancez l'analyse.",
                      "New version not matched yet: run the analysis again.", "لم تتم مطابقة النسخة الجديدة بعد: أعد التحليل."),
     "consequence": ("Conséquence", "Consequence", "النتيجة"),
@@ -318,6 +322,16 @@ _T: dict[str, tuple[str, str, str]] = {
     "sd_key": ("clé API serveur", "server API key", "مفتاح API للخادم"),
     "sd_key_set": ("configurée (jamais affichée)", "configured (never shown)", "مهيأ (لا يعرض أبدا)"),
     "sd_key_missing": ("absente → revue manuelle", "missing → manual review", "غير موجود ← مراجعة يدوية"),
+    "sd_local": ("modèle local sur le réseau privé de l'équipe : aucune donnée vers Internet",
+                 "local model on the team's private network: no data sent to the Internet",
+                 "نموذج محلي على الشبكة الخاصة بالفريق: لا تُرسل أي بيانات إلى الإنترنت"),
+    "ai_down_title": ("IA indisponible", "AI unavailable", "الذكاء الاصطناعي غير متاح"),
+    "ai_down_text": ("La dernière analyse n'a pas pu utiliser l'IA : les pièces n'ont pas été lues automatiquement. "
+                     "Revue manuelle — rien n'est envoyé sans vous.",
+                     "The last analysis could not use the AI: the documents were not read automatically. "
+                     "Manual review — nothing is sent without you.",
+                     "لم يتمكن التحليل الأخير من استخدام الذكاء الاصطناعي: لم تُقرأ الوثائق آليًا. "
+                     "مراجعة يدوية — لا يُرسل شيء دونك."),
     "sd_note": ("Les identifiants (matricule fiscal, IBAN, téléphone, adresse) sont masqués avant envoi. Données fictives "
                 "uniquement. Ce journal est en mémoire et disparaît au redémarrage.",
                 "Identifiers (tax ID, IBAN, phone, address) are masked before sending. Fictitious data only. This log "
@@ -343,6 +357,10 @@ _UPLOAD_ERRORS: dict[str, tuple[str, str]] = {
     "Extension non autorisée. Formats acceptés : PDF, PNG, JPEG, CSV, XLSX.":
         ("Extension not allowed. Accepted: PDF, PNG, JPEG, CSV, XLSX.", "امتداد غير مسموح. الصيغ المقبولة: PDF، PNG، JPEG، CSV، XLSX."),
     "Dossier clôturé": ("File closed", "الملف مغلق"),
+    "Analyse en cours : attendez la fin": ("Analysis running: wait for it to finish",
+                                           "التحليل قيد التنفيذ: انتظر انتهاءه"),
+    "Analyse en cours : attendez la fin.": ("Analysis running: wait for it to finish.",
+                                            "التحليل قيد التنفيذ: انتظر انتهاءه."),
 }
 
 TEXTS: dict[str, dict[str, str]] = {k: {"fr": fr, "en": en, "ar": ar} for k, (fr, en, ar) in _T.items()}

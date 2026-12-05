@@ -209,7 +209,11 @@ def cabinet_decide(case_id: int, proposal_id: int, request: Request, action: str
               t("fl_sent", lang) if out.message_id else t("fl_export_ready", lang) if out.export_id
               else t("fl_decided", lang))
     except HTTPException as e:
-        if e.status_code == 409:
+        db.refresh(case)
+        if e.status_code == 409 and (case.status == "analyzing" or "en cours" in str(e.detail).lower()):
+            # the agent is still working on this case: nothing decided, try again when it is done
+            flash(request, "error", t("fl_wait_analysis", _lang(request, user)))
+        elif e.status_code == 409:
             # stale or already decided: say it in the firm's words, nothing was sent
             flash(request, "stale", t("stale_text", _lang(request, user)))
         else:

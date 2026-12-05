@@ -18,6 +18,7 @@
         <td><strong>{{ c.client_name }}</strong><div class="small muted">{{ t('case_no', lang, id=c.id) }}</div></td>
         <td class="num">{{ c.period or '—' }}</td>
         <td><span class="badge b-{{ c.status }}">{{ t('st_' ~ c.status, lang) }}</span>
+          {% if c.llm_used == false %}<span class="badge b-bad">{{ t('ai_down_title', lang) }}</span>{% endif %}
           {% if c.status_reason %}<div class="small muted">{{ c.status_reason }}</div>{% endif %}</td>
         <td class="amount"><span class="num">✓ {{ k.justified }} / {{ k.bank_lines_in_scope }}</span>
           <div class="mini-kpis mini-kpis-end">
