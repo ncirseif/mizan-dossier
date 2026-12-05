@@ -133,7 +133,7 @@ class Counters(BaseModel):
     documents_active: int = 0
     # Journal (Excel) — kept SEPARATE from "paiement justifié" (brief §2: the Excel gap stays open at 3/3)
     journal_lines: int = 0       # active journal lines
-    journal_open: int = 0        # open journal issues (amount ≠ debit, duplicate line, entry without debit...)
+    journal_open: int = 0        # open journal issues: conflict, duplicate, review (no_debit = informative, not counted)
 
 
 class Totals(BaseModel):
