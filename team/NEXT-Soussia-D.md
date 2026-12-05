@@ -1,57 +1,52 @@
-# Mission suivante — Soussia (D · produit et interface) · à partir de mizan-v1.6 · livraison 23:00
+# Mission suivante — Soussia (D · interface) · à partir de mizan-v1.7 · livraison 00:30
 
-Ton zip 20:54 est fusionné. Avec le vrai module de 7nech : colonne Journal, compteur séparé « 1 écart du journal
-ouvert » et preuve « Achats novembre · cellule D4 » marchent. J'ai corrigé ton test
-`test_journal_correction_form_calls_b_and_requires_reason` (il remplaçait tout le module journal ; maintenant
-seulement la fonction). Le parcours complet passe avec le vrai modèle : `team/ETAT-2130.md`.
-Repars de **mizan-v1.6**. Tu possèdes `app/ui/`, `tests/ui/`. **C'est toi qui conduis la démo** (4 min 30).
+État 22:45 : ton zip est fusionné (186 tests) : formulaire photo, relance auto après correction du journal,
+« ⛔ Le code a refusé », « ce qui a changé » — tout est dedans. Revérifié avec le vrai modèle : parcours complet OK.
+**Objectif maintenant : finir le produit et le tester.** Les slides attendront la fin.
+Repars de **mizan-v1.7**. Tu possèdes `app/ui/`, `tests/ui/`.
 
-## 1. Deux défauts du test complet
-1. **Correction du journal** (route UI `/cabinet/cases/{id}/journal/{line_id}/correction`) : après
-   `correct_journal_line`, relancer l'analyse (`service.mark_analyzing` + `background.add_task(service.run_analysis_job, ...)`)
-   et afficher « Analyse relancée » → l'écran revient à 3/3 + 0 écart sans action en plus. (7nech fait pareil côté API.)
-2. **Saisie de la photo** : un seul formulaire « Saisir les champs de la photo » quand une photo est « à vérifier »
-   (`status_reason`) : les 9 champs (fournisseur, n°, date, HT, taux TVA, TVA, TTC, timbre, net à payer), photo
-   affichée à côté, un motif ; la route appelle `service.correct_field` pour chaque champ puis relance l'analyse.
-   Erreur lisible si un montant est mal écrit.
+## 1. Comparer deux versions et confirmer la version retenue (cahier §2 et §5 — priorité)
+7nech ajoute `compare_versions(...)` et `confirm_version(...)` (signatures dans son REQUESTS-B.md ; `getattr` en attendant).
+- Quand la ligne est « à vérifier — rectificatif à confirmer » : vue **côte à côte A-103 v1 | A-103-R**, champ par
+  champ, les différences surlignées (TTC 695,000 → 595,000, net à payer inchangé 596,000…), aperçu des deux PDF.
+- Bouton **« Confirmer A-103-R comme version retenue »** + motif obligatoire → route UI → `confirm_version` →
+  « Analyse relancée ». L'ancienne version reste consultable (barrée, « remplacée par décision du cabinet »).
 
-## 2. Traductions et trace
-- Nouveau nom d'étape de Bilel : `controle_periode` (« Contrôle de la période ») en FR/AR/EN.
-- Dans la trace, rendre visibles les 2 moments forts du pitch : **« le code a refusé »** (`outil_refuse`, proposition
-  prématurée, texte du modèle rejeté) et **« écart journal encore ouvert à 3/3 »**.
-- Panneau de décision : destinataire, révision, ce qui a changé depuis la dernière proposition, et pourquoi une
-  décision est périmée (409 « Analyse en cours… » ou « Le dossier a changé »).
-- File (F10) : afficher le motif de priorité que 7nech ajoute (`getattr` tant qu'il n'existe pas).
+## 2. Refus → nouvelle proposition (recette §10)
+- « Refuser » demande un motif. Après refus : message « Refusée — aucun envoi au client. Nouvelle proposition en
+  préparation » ; la boîte client reste vide ; la nouvelle proposition apparaît seule (7nech relance l'analyse).
+- Dans la trace : afficher l'étape où l'agent a pris en compte le motif du refus (nom d'étape à prendre dans REQUESTS-C.md de Bilel).
 
-## 3. Captures des ÉTATS de l'interface (cahier §5) — à faire faire par ton Claude
-Lance l'app sur ton laptop (base neuve `MIZAN_DATA_DIR=data-captures`, `python -m app.seed_demo`,
-`python -m uvicorn app.main:app --port 8000`). Sans modèle chez toi, c'est parfait pour l'état « modèle indisponible ».
-Demande à ton Claude d'utiliser **Claude in Chrome** sur `http://127.0.0.1:8000` (identifiants dans
-`data-captures/demo_credentials.txt`, jamais visibles sur une capture), fenêtre 1600×900, et d'enregistrer en PNG :
-1. `etat-vide.png` (portail sans dossier) · 2. `etat-en-cours.png` (analyse en cours, trace qui défile)
-3. `etat-modele-indisponible.png` (bandeau IA indisponible + revue manuelle) · 4. `etat-photo-illisible.png`
-   (`demo/tests/` photo floue) · 5. `etat-decision-perimee.png` (déposer une pièce dans un 2ᵉ onglet puis approuver)
-6. `etat-succes.png` (approbation, flash vert) · 7. `revue-arabe-rtl.png` (`?lang=ar`)
-8. `portail-mobile.png` (390×844) · 9. `projecteur-zoom150.png` (revue à 150 %).
-Vérifie au passage : navigation clavier (Tab) avec focus visible, aucun texte coupé à 150 %, montants alignés en RTL.
-Envoie `captures-D.zip` (dossier `captures/`) **directement à Ilyes**, copie à Saif.
+## 3. Export (F11)
+Bouton **« Vérifier l'export »** à côté du CSV/XLSX → appelle `verify_export` de 7nech → « 3 lignes relues ·
+total payé 2 026,000 TND ✓ » ou la liste des problèmes.
 
-## 4. Script de démo (toi au clavier)
-Dans `REQUESTS-D.md`, section « Démo » : la liste exacte des clics des 4 min 30 (fichiers à déposer, dans quel
-ordre, quel compte, où cliquer), et le plan B si une analyse dépasse 40 s (parler de la trace pendant l'attente).
+## 4. Finitions vues pendant les tests
+- Page « Données envoyées à l'IA » : les accents apparaissent en `é` → afficher le JSON avec `ensure_ascii=False`
+  (toujours échappé HTML).
+- F9 : depuis chaque anomalie (écart, journal, photo), un clic mène à la page / cellule / zone **et** au calcul
+  (HT + TVA = TTC…). Vérifie les 4 cas : A-103 addition, débit vs net à payer, journal D4, photo saisie.
+- F12 côté client : portail de Leila en arabe (RTL) et Sami en anglais — dépôt, progression, messages reçus.
+- Erreurs de dépôt lisibles : fichier trop gros, type refusé (ex. `.exe` renommé `.pdf`), fichier vide.
+
+## 5. Recette dans Chrome (ton Claude, base neuve, sans modèle chez toi = mode règles)
+Fais jouer par ton Claude avec **Claude in Chrome** le passage obligatoire du cahier §10 de bout en bout, en
+deux fenêtres (expert normale, client en navigation privée) : refuser → boîte vide → approuver deux fois → 1 message
+→ photo → 2/3 → PDF → 2/3 → rectificatif → **confirmer la version** → 3/3 + journal ouvert → corriger le journal
+→ synthèse → export → **vérifier l'export** → redémarrer l'app → tout est encore là. Note chaque étape OK/KO dans
+`REQUESTS-D.md` (section « Recette ») et corrige ce qui casse côté UI.
 
 ## Prompt à coller dans Claude Code
 ```
-Tu es Soussia (D, interface) du projet Mizan. Lis CLAUDE.md, docs/CONTRACT.md, team/ETAT-2130.md et team/NEXT-Soussia-D.md.
+Tu es Soussia (D, interface) du projet Mizan. Lis CLAUDE.md, team/ETAT-2130.md, REQUESTS-B.md et team/NEXT-Soussia-D.md.
 Tu ne modifies que app/ui/ et tests/ui/ ; tout besoin ailleurs va dans REQUESTS-D.md.
-1. Correction du journal -> relance automatique de l'analyse ; formulaire unique des 9 champs de la photo -> relance.
-   Tests pytest pour les deux.
-2. Traduction controle_periode, moments forts dans la trace, panneau de décision (destinataire, révision, ce qui a
-   changé, pourquoi périmé), motif de priorité dans la file.
-3. Lance l'app (base neuve data-captures) et utilise Claude in Chrome pour enregistrer les 9 captures d'états de la
-   section 3 dans captures/ (aucun mot de passe visible) ; vérifie clavier, zoom 150 %, RTL.
-4. Écris la liste de clics de la démo dans REQUESTS-D.md.
+1. Vue de comparaison des deux versions + confirmation avec motif (fonctions de 7nech via getattr).
+2. Refus avec motif -> message clair, boîte client vide, nouvelle proposition affichée.
+3. Bouton « Vérifier l'export ».
+4. Finitions de la section 4 (accents, F9, client AR/EN, erreurs de dépôt). Tests pytest pour chaque point.
+5. Lance l'app (base neuve) et utilise Claude in Chrome pour jouer toute la recette de la section 5 ;
+   note OK/KO dans REQUESTS-D.md et corrige l'UI.
 Après chaque étape : python -m pytest -q. Résume : fait, fichiers, commande, résultat.
 ```
 
-**Zips :** `scripts\pack.ps1 -Member D` → Saif à **23:00** ; `captures-D.zip` → Ilyes avant 23:30.
+**Zip :** `scripts\pack.ps1 -Member D` → Saif à **00:30**.

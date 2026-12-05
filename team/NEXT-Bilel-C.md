@@ -1,57 +1,47 @@
-# Mission suivante — Bilel (C · agent IA) · à partir de mizan-v1.6 · livraison 23:00
+# Mission suivante — Bilel (C · agent IA) · à partir de mizan-v1.7 · livraison 00:30
 
-Ton zip 21:22 est fusionné (163 tests) et **le parcours complet du cahier passe avec ton modèle** : voir
-`team/ETAT-2130.md`. Bravo. Repars de **mizan-v1.6** (recopie ton `.env`). Tu possèdes `app/agent/`, `tests/agent/`.
+État 22:45 : tes zips sont fusionnés (186 tests). Revérifié avec ton modèle depuis le laptop de Saif : les 3 défauts
+sont corrigés (sujet construit par le code, photo « à vérifier » sans demande de copie, totaux une seule fois),
+6 analyses de 18 à 30 s, synthèse 2 026,000. **Objectif maintenant : finir le produit et le tester.**
+Repars de **mizan-v1.7**. Tu possèdes `app/agent/`, `tests/agent/`.
 
-## 1. Trois défauts vus dans le test complet (priorité)
-1. **Photo « à vérifier » ≠ photo illisible.** Après dépôt de `Photo_facture_Sahel.jpg` (aucun modèle de vision),
-   la relance dit « Pièce Photo_facture_Sahel.jpg illisible : merci d'envoyer une copie lisible ». Faux : la photo
-   attend la saisie du cabinet. → aucune demande au client pour cette photo ; la ligne 239,000 reste « à vérifier
-   — photo reçue, saisie du cabinet attendue » (trace claire). « Copie lisible » seulement pour une vraie photo
-   illisible (`demo/tests/` photo floue).
-2. **Sujet** : jamais le texte brut du client (« Choufli novembre »). Sujet construit par le code selon le type
-   + période (« Pièces manquantes et écarts — novembre 2026 », « Journal des achats à corriger — novembre 2026 »,
-   « Dossier complet — novembre 2026 »), dans la langue du dossier. Le modèle peut proposer, le code valide.
-3. **Synthèse** : les totaux apparaissent deux fois (intro du modèle + ligne du code). Pour la synthèse,
-   `verify_intro` refuse tout montant dans l'intro (le code met les totaux).
+## 1. Rectificatif soumis à décision (7nech change la règle — adapte l'agent)
+7nech fait passer la ligne en **« à vérifier — rectificatif à confirmer »** tant que l'expert n'a pas confirmé la
+version (`confirm_version`). L'agent :
+- ne demande **rien au client** pour ça (c'est une décision du cabinet), la trace dit « rectificatif A-103-R reçu :
+  confirmation de la version par le cabinet attendue » ;
+- ne propose pas la synthèse tant qu'un rectificatif attend ; s'il reste un écart journal, la relance journal reste OK.
+- Après confirmation (analyse relancée par 7nech) → 3/3 + relance du journal seul, comme aujourd'hui.
 
-## 2. Robustesse à montrer au jury (avec le vrai modèle, noter les résultats dans REQUESTS-C.md)
-- Coupe Ollama **pendant** une analyse → revue manuelle, liens déjà calculés conservés, relance l'analyse quand le
-  modèle revient → même résultat.
-- Un document déposé **pendant** l'analyse → l'ancienne analyse ne publie rien sur la révision remplacée.
-- Dossier de **Leila** (compte `leila`, langue `ar`) : demande en arabe → relance 100 % arabe.
-- **Coût** (pour Ilyes) : par analyse, nombre d'appels modèle + tokens entrée/sortie (champ `usage` de la réponse
-  Ollama) → total pour le parcours complet. Ollama local = 0 TND d'API ; donne aussi l'équivalent si on passait
-  par une API payante (tokens × tarif public, source citée).
+## 2. Refus → la nouvelle proposition tient compte du motif (agentique, 20 points)
+7nech relance l'analyse après un refus et expose `last_rejection(db, case)`. L'agent met le motif dans le contexte
+du modèle (« l'expert a refusé la proposition précédente : <motif> ») et la trace le montre. Le code garde la main
+sur les faits : le motif ne peut jamais retirer un écart réel ni ajouter un montant. Exemple à tester avec le vrai
+modèle : motif « trop long, une phrase d'intro suffit » → intro plus courte, mêmes lignes d'écart.
 
-## 3. Captures d'écran avec le VRAI modèle (pour les slides d'Ilyes) — à faire faire par ton Claude
-Toi seul as le modèle en local : lance l'application sur TON laptop avec `MIZAN_LLM_BASE_URL=http://127.0.0.1:11434/v1`
-(base neuve : `MIZAN_DATA_DIR=data-captures`, `python -m app.seed_demo`, `python -m uvicorn app.main:app --port 8000`),
-puis demande à ton Claude d'utiliser **Claude in Chrome** sur `http://127.0.0.1:8000` (mots de passe :
-`data-captures/demo_credentials.txt`, ne jamais les mettre dans une capture ni dans un fichier envoyé).
-Fenêtre 1600×900, zoom 125 %. Rejouer le parcours de `team/ETAT-2130.md` et capturer en PNG :
-1. `01-revue-1sur3.png` — revue cabinet « 1 paiement justifié sur 3 », ligne CAP sélectionnée, preuve à droite (696,000).
-2. `02-trace-agent.png` — « Ce que l'agent a fait », avec un refus du code (`outil_refuse` ou proposition prématurée).
-3. `03-decision-relance.png` — panneau de décision : destinataire, révision, brouillon citant 239,000 et 100,000.
-4. `04-boite-client.png` — portail de Sami (mobile 390×844) avec la relance reçue.
-5. `05-photo-a-verifier.png` puis `06-revue-2sur3.png` — photo à vérifier, puis 2/3 après saisie.
-6. `07-3sur3-journal-ouvert.png` — 3/3 + « 1 écart du journal ouvert », preuve « Achats novembre · D4 ».
-7. `08-synthese-2026.png` — synthèse 2 026,000 TND approuvée, statut terminé.
-8. `09-donnees-envoyees.png` — page « Données envoyées au modèle » (masquage visible).
-9. `10-securite.png` — `/cabinet/security` après « simuler une altération ».
-Envoie un zip `captures-C.zip` (dossier `captures/`) **directement à Ilyes**, copie à Saif.
+## 3. Le lot de 25 paiements (`demo/batch/`) avec le vrai modèle — c'est la base du chiffre « impact »
+- Lance le lot complet, mesure : durée totale, durée par analyse, nombre d'appels, tokens.
+- Compare chaque ligne à la vérité attendue (`demo/batch/` + `pitch/verite.md` si présente) : justifiés / manquants
+  / écarts attendus vs obtenus. Toute différence = bug à corriger ou à noter.
+- Si l'analyse dépasse ~3 min : extraction en parallèle limitée, et rien envoyé au modèle pour les champs confirmés.
+
+## 4. Essais de recette avec le vrai modèle (résultats dans REQUESTS-C.md, une ligne par essai)
+Contenu documentaire qui demande un envoi (A-201) · photo illisible · période ambiguë · modèle coupé puis revenu ·
+dossier de Leila en arabe · demande en anglais · une 4ᵉ formulation darija inédite. Pour chacun : résultat, durée,
+et si la **prochaine action** choisie est la bonne.
 
 ## Prompt à coller dans Claude Code
 ```
-Tu es Bilel (C, agent IA) du projet Mizan. Lis CLAUDE.md, team/ETAT-2130.md et team/NEXT-Bilel-C.md.
+Tu es Bilel (C, agent IA) du projet Mizan. Lis CLAUDE.md, team/ETAT-2130.md, REQUESTS-B.md et team/NEXT-Bilel-C.md.
 Tu ne modifies que app/agent/ et tests/agent/ ; tout besoin ailleurs va dans REQUESTS-C.md.
-1. Corrige les 3 défauts de la section 1 (photo à vérifier ≠ illisible, sujet construit par le code, totaux
-   jamais dans l'intro de la synthèse), avec un test pytest pour chacun (faux modèle, tests/agent/fakes.py).
-2. Essais de robustesse de la section 2 avec le vrai modèle (127.0.0.1:11434) ; résultats + coût/tokens dans REQUESTS-C.md.
-3. python -m pytest -q, puis relance le parcours complet avec le vrai modèle et donne la durée de chaque analyse.
-4. Captures (section 3) : lance l'app sur 127.0.0.1:8000 avec une base neuve data-captures, utilise Claude in
-   Chrome pour rejouer le parcours et enregistrer les 10 PNG listés dans captures/ (aucun mot de passe visible).
-Résume : fait, fichiers, commande, résultat, latence.
+1. Rectificatif à confirmer : aucune demande au client, pas de synthèse tant qu'il attend ; utilise les fonctions
+   de 7nech via getattr tant qu'elles n'existent pas. Tests avec le faux modèle.
+2. Refus : le motif (last_rejection) entre dans le contexte du modèle, visible dans la trace, sans jamais changer
+   les faits. Test faux modèle + essai vrai modèle.
+3. Lot demo/batch/ avec le vrai modèle (127.0.0.1:11434) : durée, appels, tokens, comparaison à la vérité attendue.
+4. Essais de recette de la section 4 avec le vrai modèle.
+Après chaque étape : python -m pytest -q. Résultats dans REQUESTS-C.md. Résume : fait, fichiers, résultat, latence.
 ```
 
-**Zips :** `scripts\pack.ps1 -Member C` → Saif à **23:00** ; `captures-C.zip` → Ilyes dès que prêt (avant 23:30).
+**Zip :** `scripts\pack.ps1 -Member C` → Saif à **00:30**. Garde ton laptop branché, Ollama ouvert, même Wi-Fi : à
+partir de 00:30 Saif fait la recette complète avec ton modèle.
