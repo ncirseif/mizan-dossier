@@ -1,0 +1,308 @@
+"""Deterministic controls (owner: B). Each test = one claim made to the jury: plain code decides."""
+from __future__ import annotations
+
+from sqlalchemy import select
+
+from app.core.models import BankLine, CheckResult, Document, DocStatus, LinkStatus
+from app.dossiers import checks
+from tests.dossiers.factory import A101, A102, A103_R, A103_V1, BANK, add_bank, add_invoice, invoice_fields, new_case
+
+
+def _codes(results):
+    return {c.code: c for c in results}
+
+
+def _setup(db, seeded):
+    u = seeded["users"]["sami"]
+    return u, new_case(db, u)
+
+
+# ---- 1. Invoice controls ----------------------------------------------------------------------------
+def test_clean_invoice_passes_every_control(db, seeded):
+    u, case = _setup(db, seeded)
+    d = add_invoice(db, case, u, **A101)
+    res = _codes(checks.check_invoice(db, case, d.id))
+    assert all(c.ok for c in res.values()), [c.message for c in res.values() if not c.ok]
+    for code in ("TTC_EQUALS_HT_PLUS_VAT", "VAT_EQUALS_RATE_X_HT", "STAMP_PRESENT",
+                 "PAYABLE_EQUALS_TTC_PLUS_STAMP", "MF_FORMAT", "INVOICE_DATE_IN_PERIOD"):
+        assert code in res
+
+
+def test_wrong_ttc_shows_exact_gap(db, seeded):
+    u, case = _setup(db, seeded)
+    d = add_invoice(db, case, u, **A103_V1)  # 500 + 95 = 595 but 695 printed
+    res = _codes(checks.check_invoice(db, case, d.id))
+    c = res["TTC_EQUALS_HT_PLUS_VAT"]
+    assert not c.ok and c.expected == "595,000" and c.observed == "695,000"
+    assert "écart 100,000" in c.message
+
+
+def test_vat_rates_19_13_7_and_other_rate_goes_to_review(db, seeded):
+    u, case = _setup(db, seeded)
+    ok13 = add_invoice(db, case, u, **invoice_fields("A-401", "Pharma Démo", "9990401/G/A/M/000", "08/11/2026",
+                                                     "100,000", "13,000", "113,000", rate="13"))
+    ok7 = add_invoice(db, case, u, **invoice_fields("A-7", "Pharma Démo", "9990401/G/A/M/000", "08/11/2026",
+                                                    "100,000", "7,000", "107,000", rate="7 %"))
+    bad = add_invoice(db, case, u, **invoice_fields("A-402", "Bizarre Démo", "9990402/H/A/M/000", "08/11/2026",
+                                                    "100,000", "21,000", "121,000", rate="21"))
+    wrong_vat = add_invoice(db, case, u, **invoice_fields("A-9", "X Démo", "9990409/H/A/M/000", "08/11/2026",
+                                                          "100,000", "18,000", "118,000", rate="19"))
+    assert _codes(checks.check_invoice(db, case, ok13.id))["VAT_EQUALS_RATE_X_HT"].ok
+    assert _codes(checks.check_invoice(db, case, ok7.id))["VAT_EQUALS_RATE_X_HT"].ok
+    r = _codes(checks.check_invoice(db, case, bad.id))
+    assert not r["VAT_RATE_COVERED"].ok and "revue" in r["VAT_RATE_COVERED"].message
+    w = _codes(checks.check_invoice(db, case, wrong_vat.id))["VAT_EQUALS_RATE_X_HT"]
+    assert not w.ok and w.expected == "19,000"
+
+
+def test_rate_parsing_never_uses_float():
+    assert checks.parse_rate("19") == 19 and checks.parse_rate("19,0 %") == 19 and checks.parse_rate("7.00") == 7
+    assert checks.parse_rate("19,5") is None and checks.parse_rate("abc") is None
+
+
+def test_missing_stamp_and_payable_mismatch(db, seeded):
+    u, case = _setup(db, seeded)
+    d = add_invoice(db, case, u, **invoice_fields("A-5", "Atelier Atlas Démo", "9990101/A/A/M/000", "04/11/2026",
+                                                  "100,000", "19,000", "119,000", stamp=None, payable="125,000"))
+    res = _codes(checks.check_invoice(db, case, d.id))
+    assert not res["STAMP_PRESENT"].ok
+    pay = res["PAYABLE_EQUALS_TTC_PLUS_STAMP"]
+    assert not pay.ok and pay.expected == "119,000" and pay.observed == "125,000"
+
+
+def test_matricule_format_and_mandatory_fields(db, seeded):
+    u, case = _setup(db, seeded)
+    f = dict(A101, matricule_fiscal="12AB", invoice_number=None)
+    d = add_invoice(db, case, u, **f)
+    res = checks.check_invoice(db, case, d.id)
+    mf = next(c for c in res if c.code == "MF_FORMAT")
+    assert not mf.ok
+    missing = [c for c in res if c.code == "FIELD_MISSING"]
+    assert len(missing) == 1 and missing[0].expected == "invoice_number"
+
+
+def test_wrong_month_is_an_alert_not_a_deletion(db, seeded):
+    u, case = _setup(db, seeded)
+    d = add_invoice(db, case, u, **invoice_fields("A-301", "Atelier Atlas Démo", "9990101/A/A/M/000",
+                                                  "03/12/2026", "300,000", "57,000", "357,000"))
+    res = _codes(checks.check_invoice(db, case, d.id))
+    c = res["INVOICE_DATE_IN_PERIOD"]
+    assert not c.ok and "mauvais mois" in c.message
+    db.commit()
+    assert db.get(Document, d.id).status == DocStatus.ACTIVE
+    assert any(a["type"] == "wrong_period" for a in checks.case_alerts(db, case))
+
+
+def test_check_invoice_is_idempotent(db, seeded):
+    u, case = _setup(db, seeded)
+    d = add_invoice(db, case, u, **A101)
+    n1 = len(checks.check_invoice(db, case, d.id))
+    checks.check_invoice(db, case, d.id)
+    stored = db.execute(select(CheckResult).where(CheckResult.document_id == d.id)).scalars().all()
+    assert len(stored) == n1
+
+
+# ---- 2. check_link ----------------------------------------------------------------------------------
+def test_link_statuses_justified_conflict_missing_review(db, seeded):
+    u, case = _setup(db, seeded)
+    lines = add_bank(db, case, u, BANK)
+    a101 = add_invoice(db, case, u, **A101)
+    a103 = add_invoice(db, case, u, **A103_V1)
+    unreadable = add_invoice(db, case, u, **dict(A102, amount_payable=None, total_ttc=None))
+
+    l1 = checks.check_link(db, case, lines[0].id, a101.id, "fournisseur et montant")
+    assert l1.status == LinkStatus.JUSTIFIED
+
+    l3 = checks.check_link(db, case, lines[2].id, a103.id)
+    assert l3.status == LinkStatus.CONFLICT
+    assert l3.document_id == a103.id  # a wrong amount does NOT prevent linking the document
+    assert "696,000" in l3.reason and "596,000" in l3.reason and "100,000" in l3.reason
+
+    l2 = checks.check_link(db, case, lines[1].id, unreadable.id)
+    assert l2.status == LinkStatus.REVIEW
+
+    l2b = checks.check_link(db, case, lines[1].id, None)
+    assert l2b.status == LinkStatus.MISSING and "239,000" in l2b.reason
+
+
+def test_one_millime_tolerance(db, seeded):
+    u, case = _setup(db, seeded)
+    lines = add_bank(db, case, u, [("06/11/2026", "VIR ATLAS ATEL", "1191,001"),
+                                   ("07/11/2026", "VIR ATLAS ATEL", "1191,002")])
+    d = add_invoice(db, case, u, **A101)
+    assert checks.check_link(db, case, lines[0].id, d.id).status == LinkStatus.JUSTIFIED
+    d2 = add_invoice(db, case, u, **dict(A101, invoice_number="A-111"))
+    assert checks.check_link(db, case, lines[1].id, d2.id).status == LinkStatus.CONFLICT
+
+
+def test_ambiguous_same_amount_goes_to_review(db, seeded):
+    u, case = _setup(db, seeded)
+    (line,) = add_bank(db, case, u, [("16/11/2026", "VIR MED", "449,000")])
+    m1 = add_invoice(db, case, u, **invoice_fields("M-1", "Med Transport Démo", "9990301/E/A/M/000",
+                                                   "15/11/2026", "376,471", "71,529", "448,000"))
+    add_invoice(db, case, u, **invoice_fields("M-2", "Medina Bureau Démo", "9990302/F/A/M/000",
+                                              "15/11/2026", "376,471", "71,529", "448,000"))
+    assert len(checks.find_candidates(db, case, line.id)) == 2
+    link = checks.check_link(db, case, line.id, m1.id)
+    assert link.status == LinkStatus.REVIEW and "Ambigu" in link.reason
+
+
+def test_same_document_cannot_justify_two_debits(db, seeded):
+    u, case = _setup(db, seeded)
+    lines = add_bank(db, case, u, [("06/11/2026", "VIR ATLAS ATEL", "1191,000"),
+                                   ("07/11/2026", "VIR ATLAS ATEL", "1191,000")])
+    d = add_invoice(db, case, u, **A101)
+    assert checks.check_link(db, case, lines[0].id, d.id).status == LinkStatus.JUSTIFIED
+    assert checks.check_link(db, case, lines[1].id, d.id).status == LinkStatus.REVIEW
+
+
+# ---- 3. Versions -------------------------------------------------------------------------------------
+def test_rectificative_supersedes_old_version(db, seeded):
+    u, case = _setup(db, seeded)
+    old = add_invoice(db, case, u, **A103_V1)
+    new = add_invoice(db, case, u, **A103_R)
+    changes = checks.resolve_versions(db, case)
+    db.commit()
+    assert db.get(Document, old.id).status == DocStatus.SUPERSEDED
+    assert db.get(Document, new.id).status == DocStatus.ACTIVE and db.get(Document, new.id).replaces_id == old.id
+    assert any(c.get("document_id") == old.id for c in changes)
+    # idempotent
+    checks.resolve_versions(db, case)
+    assert db.get(Document, old.id).status == DocStatus.SUPERSEDED
+
+
+def test_rectificative_by_explicit_field(db, seeded):
+    u, case = _setup(db, seeded)
+    old = add_invoice(db, case, u, **A103_V1)
+    new = add_invoice(db, case, u, **dict(A103_R, invoice_number="C-900", rectifies_invoice="A 103"))
+    checks.resolve_versions(db, case)
+    assert old.status == DocStatus.SUPERSEDED and new.replaces_id == old.id
+
+
+def test_linking_superseded_version_uses_the_retained_one(db, seeded):
+    u, case = _setup(db, seeded)
+    lines = add_bank(db, case, u, BANK)
+    old = add_invoice(db, case, u, **A103_V1)
+    new = add_invoice(db, case, u, **A103_R)
+    checks.resolve_versions(db, case)
+    link = checks.check_link(db, case, lines[2].id, old.id)
+    assert link.document_id == new.id and link.status == LinkStatus.JUSTIFIED
+
+
+def test_photo_then_pdf_is_a_duplicate_counted_once(db, seeded):
+    u, case = _setup(db, seeded)
+    photo = add_invoice(db, case, u, name="Photo_facture.jpg", mime="image/jpeg", **A102)
+    pdf = add_invoice(db, case, u, name="Facture.pdf", **A102)
+    checks.resolve_versions(db, case)
+    assert photo.status == DocStatus.DUPLICATE and photo.duplicate_of_id == pdf.id  # the PDF is the better copy
+    assert pdf.status == DocStatus.ACTIVE
+
+
+def test_same_number_different_amounts_is_flagged_not_merged(db, seeded):
+    u, case = _setup(db, seeded)
+    a = add_invoice(db, case, u, **A102)
+    b = add_invoice(db, case, u, **dict(A102, total_ht="300,000", vat_amount="57,000", total_ttc="357,000",
+                                        amount_payable="358,000"))
+    flags = checks.resolve_versions(db, case)
+    assert a.status == DocStatus.ACTIVE and b.status == DocStatus.ACTIVE
+    assert any(f.get("flag") == "DUPLICATE_NUMBER" for f in flags)
+
+
+def test_two_suppliers_same_number_are_not_duplicates(db, seeded):
+    u, case = _setup(db, seeded)
+    a = add_invoice(db, case, u, **A102)
+    b = add_invoice(db, case, u, **dict(A102, supplier_name="Autre Démo", matricule_fiscal="9990999/B/A/M/000"))
+    checks.resolve_versions(db, case)
+    assert a.status == b.status == DocStatus.ACTIVE
+
+
+def test_byte_duplicate_from_upload_is_kept(db, seeded):
+    u, case = _setup(db, seeded)
+    a = add_invoice(db, case, u, **A102)
+    b = add_invoice(db, case, u, **A102)
+    b.sha256 = a.sha256
+    b.status, b.duplicate_of_id = DocStatus.DUPLICATE, a.id
+    db.flush()
+    checks.resolve_versions(db, case)
+    assert b.status == DocStatus.DUPLICATE and b.duplicate_of_id == a.id
+
+
+# ---- 4. Scope --------------------------------------------------------------------------------------
+def test_bank_fees_salaries_internal_transfers_out_of_scope(db, seeded):
+    u, case = _setup(db, seeded)
+    lines = add_bank(db, case, u, BANK + [("30/11/2026", "COMMISSION SUR VIREMENT", "2,500"),
+                                          ("28/11/2026", "VIR SALAIRE NOVEMBRE", "3000,000"),
+                                          ("29/11/2026", "VIR INTERNE VERS EPARGNE", "500,000"),
+                                          ("29/11/2026", "VIR COMPTOIR SFAX", "80,000")])
+    changed = checks.classify_scope(db, case)
+    db.commit()
+    out = {bl.label: bl for bl in db.execute(select(BankLine).where(BankLine.case_id == case.id)).scalars()}
+    for label in ("FRAIS TENUE DE COMPTE", "COMMISSION SUR VIREMENT", "VIR SALAIRE NOVEMBRE",
+                  "VIR INTERNE VERS EPARGNE"):
+        assert out[label].in_scope is False and out[label].scope_reason
+    for label in ("VIR ATLAS ATEL", "PRLV SAHEL PAP", "VIR CAP SERVICES", "VIR COMPTOIR SFAX"):
+        assert out[label].in_scope is True
+    assert len(changed) == 4
+    assert checks.classify_scope(db, case) == []  # idempotent
+    assert checks.counters(db, case).bank_lines_in_scope == len(lines) - 4
+
+
+# ---- 5. Totals: acceptance test of the scenario ----------------------------------------------------
+def _final_scenario(db, seeded, with_duplicate_photo=True):
+    u, case = _setup(db, seeded)
+    lines = add_bank(db, case, u, BANK)
+    a101 = add_invoice(db, case, u, **A101)
+    a103 = add_invoice(db, case, u, **A103_V1)
+    a102 = add_invoice(db, case, u, name="Facture_A-102.pdf", **A102)
+    if with_duplicate_photo:
+        add_invoice(db, case, u, name="Photo_facture.jpg", mime="image/jpeg", **A102)
+    a103r = add_invoice(db, case, u, **A103_R)
+    checks.classify_scope(db, case)
+    checks.resolve_versions(db, case)
+    # the agent proposes a candidate for each in-scope line; plain code decides
+    checks.check_link(db, case, lines[0].id, a101.id)
+    checks.check_link(db, case, lines[1].id, a102.id)
+    checks.check_link(db, case, lines[2].id, a103r.id)
+    db.commit()
+    return case, lines, (a101, a102, a103, a103r)
+
+
+def test_acceptance_totals_2026_tnd(db, seeded):
+    case, _, _ = _final_scenario(db, seeded)
+    t = checks.totals(db, case)
+    assert (t.total_ht, t.total_vat, t.total_ttc, t.total_stamp, t.total_payable) == \
+        (1_700_000, 323_000, 2_023_000, 3_000, 2_026_000)
+    assert t.display["total_payable"].replace(" ", " ") == "2 026,000"
+    c = checks.counters(db, case)
+    assert (c.bank_lines_in_scope, c.justified, c.conflict, c.missing, c.review) == (3, 3, 0, 0, 0)
+    assert c.documents_active == 4  # bank CSV + 3 retained invoices (photo duplicate + old A-103 excluded)
+    assert checks.case_alerts(db, case) == []
+
+
+def test_totals_ignore_superseded_even_if_linked(db, seeded):
+    case, lines, (_, _, a103, _) = _final_scenario(db, seeded)
+    # even if someone forces a justified link to the old version, it never counts
+    from app.core.models import Link
+    db.add(Link(case_id=case.id, bank_line_id=lines[3].id, document_id=a103.id, status=LinkStatus.JUSTIFIED,
+                reason="forcé", revision=case.revision))
+    db.commit()
+    assert checks.totals(db, case).total_payable == 2_026_000
+
+
+def test_start_of_scenario_counters(db, seeded):
+    """Before the client answers: 1 justified, 1 missing, 1 conflict; bank fee out of scope."""
+    u, case = _setup(db, seeded)
+    lines = add_bank(db, case, u, BANK)
+    a101 = add_invoice(db, case, u, **A101)
+    a103 = add_invoice(db, case, u, **A103_V1)
+    checks.classify_scope(db, case)
+    checks.resolve_versions(db, case)
+    checks.check_link(db, case, lines[0].id, a101.id)
+    checks.check_link(db, case, lines[1].id, None)
+    checks.check_link(db, case, lines[2].id, a103.id)
+    db.commit()
+    c = checks.counters(db, case)
+    assert (c.bank_lines_in_scope, c.justified, c.missing, c.conflict) == (3, 1, 1, 1)
+    types = sorted(a["type"] for a in checks.case_alerts(db, case))
+    assert types == ["conflict", "missing"]
+    assert checks.totals(db, case).total_payable == 1_191_000

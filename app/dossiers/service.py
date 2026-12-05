@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from sqlalchemy import select, update
@@ -67,6 +67,59 @@ class Conflict(HTTPException):
 
 class StaleRevision(Exception):
     """The case changed while the agent was working: its result must not be published."""
+
+
+# ---- State machine ------------------------------------------------------------------------------
+# received -> analyzing -> waiting_validation -> waiting_documents -> (client uploads) received -> analyzing
+#   -> waiting_validation -> done ; reject -> manual_review ; error / LLM down -> manual_review.
+# Status lives in the database (cases.status), so it survives a restart; an analysis interrupted by a
+# restart is recovered by recover_interrupted_analyses().
+S = CaseStatus
+ALLOWED_TRANSITIONS: dict[str, set[str]] = {
+    S.RECEIVED: {S.ANALYZING, S.MANUAL_REVIEW},
+    S.ANALYZING: {S.WAITING_VALIDATION, S.MANUAL_REVIEW, S.RECEIVED},
+    S.WAITING_VALIDATION: {S.WAITING_DOCUMENTS, S.DONE, S.MANUAL_REVIEW, S.RECEIVED, S.ANALYZING},
+    S.WAITING_DOCUMENTS: {S.RECEIVED, S.ANALYZING, S.WAITING_VALIDATION, S.MANUAL_REVIEW, S.DONE},
+    S.MANUAL_REVIEW: {S.ANALYZING, S.RECEIVED, S.WAITING_VALIDATION, S.WAITING_DOCUMENTS, S.DONE},
+    S.DONE: set(),  # closed: nothing leaves "done" (an export approval keeps it "done")
+}
+ANALYSIS_STALE_AFTER = timedelta(minutes=10)
+
+
+class IllegalTransition(Conflict):
+    pass
+
+
+def set_status(db: Session, case: Case, new: str, actor: str, reason: str | None = None) -> None:
+    """The only way to change case.status. Refuses illegal transitions, audits every real change."""
+    old = case.status
+    if new not in ALLOWED_TRANSITIONS:
+        raise ValueError(f"unknown status {new}")
+    if new != old and new not in ALLOWED_TRANSITIONS.get(old, set()):
+        raise IllegalTransition(f"Transition interdite : {old} → {new}")
+    case.status = new
+    case.status_reason = (reason or None) and reason[:300]
+    if new != old:
+        case.updated_at = utcnow()
+        log_event(db, actor=actor, action="case.status", case_id=case.id,
+                  inputs={"from": old, "to": new, "revision": case.revision})
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def recover_interrupted_analyses(db: Session) -> int:
+    """At startup: a case left 'analyzing' by a crash/restart goes to manual review (never stuck forever)."""
+    n = 0
+    for case in db.execute(select(Case).where(Case.status == CaseStatus.ANALYZING)).scalars():
+        set_status(db, case, CaseStatus.MANUAL_REVIEW, "system",
+                   "Analyse interrompue (redémarrage du serveur) : relancez l'analyse")
+        n += 1
+    db.commit()
+    return n
 
 
 # ---- Cases --------------------------------------------------------------------------------
@@ -132,8 +185,7 @@ def add_document(db: Session, user: User, case: Case, filename: str, data: bytes
     db.add(doc)
     db.flush()
     bump_revision(db, case, actor_of(user), f"document {doc.id} ajouté")
-    case.status = CaseStatus.RECEIVED
-    case.status_reason = None
+    set_status(db, case, CaseStatus.RECEIVED, actor_of(user))
     log_event(db, actor=actor_of(user), action="document.uploaded", case_id=case.id,
               inputs={"document_id": doc.id, "mime": doc.mime, "size": doc.size_bytes,
                       "sha256": doc.sha256[:16], "duplicate_of": doc.duplicate_of_id})
@@ -143,10 +195,15 @@ def add_document(db: Session, user: User, case: Case, filename: str, data: bytes
 
 # ---- Analysis (runs the agent) ------------------------------------------------------------
 def mark_analyzing(db: Session, user: User | None, case: Case) -> int:
+    if case.status == CaseStatus.DONE:
+        raise Conflict("Dossier clôturé")
     if case.status == CaseStatus.ANALYZING:
-        raise Conflict("Analyse déjà en cours")
-    case.status = CaseStatus.ANALYZING
-    case.status_reason = None
+        started = _aware(case.updated_at)
+        if started is not None and utcnow() - started < ANALYSIS_STALE_AFTER:
+            raise Conflict("Analyse déjà en cours")
+        # an analysis stuck for too long (crash/restart): allow a new one
+        set_status(db, case, CaseStatus.MANUAL_REVIEW, actor_of(user), "Analyse précédente interrompue")
+    set_status(db, case, CaseStatus.ANALYZING, actor_of(user))
     log_event(db, actor=actor_of(user), action="analysis.requested", case_id=case.id,
               inputs={"revision": case.revision})
     db.commit()
@@ -177,15 +234,19 @@ def run_analysis_job(case_id: int, revision: int) -> None:
             case.period = outcome.period
         pending = db.execute(select(Proposal.id).where(
             Proposal.case_id == case_id, Proposal.status == ProposalStatus.PENDING)).first()
+        if case.status == CaseStatus.DONE:
+            log_event(db, actor="agent", action="analysis.discarded", case_id=case_id,
+                      inputs={"revision": revision, "status": case.status})
+            return
+        if case.status != CaseStatus.ANALYZING:  # job started without mark_analyzing (scripts/tests)
+            set_status(db, case, CaseStatus.ANALYZING, "agent")
         if not outcome.ok:
-            case.status = CaseStatus.MANUAL_REVIEW
-            case.status_reason = outcome.error or "Revue manuelle requise"
+            set_status(db, case, CaseStatus.MANUAL_REVIEW, "agent", outcome.error or "Revue manuelle requise")
         elif pending:
-            case.status = CaseStatus.WAITING_VALIDATION
-            case.status_reason = None
+            set_status(db, case, CaseStatus.WAITING_VALIDATION, "agent")
         else:
-            case.status = CaseStatus.MANUAL_REVIEW
-            case.status_reason = "Analyse terminée sans proposition : revue manuelle"
+            set_status(db, case, CaseStatus.MANUAL_REVIEW, "agent",
+                       "Analyse terminée sans proposition : revue manuelle")
         log_event(db, actor="agent", action="analysis.finished", case_id=case_id,
                   inputs={"revision": revision, "ok": outcome.ok, "steps": outcome.steps,
                           "proposals": outcome.proposal_ids, "llm_used": outcome.llm_used},
@@ -232,6 +293,8 @@ def decide(db: Session, user: User, case: Case, proposal_id: int, data: Decision
         raise HTTPException(status_code=404, detail="Proposition introuvable")
     if p.status != ProposalStatus.PENDING:
         raise Conflict(f"Proposition déjà traitée ou périmée (statut : {p.status})")
+    if case.status == CaseStatus.ANALYZING:
+        raise Conflict("Analyse en cours : attendez la fin de l'analyse avant de décider")
     if p.revision != case.revision:
         p.status = ProposalStatus.STALE
         db.commit()
@@ -249,8 +312,9 @@ def decide(db: Session, user: User, case: Case, proposal_id: int, data: Decision
             raise Conflict("Proposition déjà traitée")
         db.add(Decision(proposal_id=p.id, user_id=user.id, action="reject", reason=data.reason.strip()[:500],
                         content_hash=p.content_hash))
-        case.status = CaseStatus.MANUAL_REVIEW
-        case.status_reason = f"Proposition refusée : {data.reason.strip()[:200]}"
+        if case.status != CaseStatus.DONE:
+            set_status(db, case, CaseStatus.MANUAL_REVIEW, actor_of(user),
+                       f"Proposition refusée : {data.reason.strip()[:200]}")
         log_event(db, actor=actor_of(user), action="proposal.rejected", case_id=case.id,
                   inputs={"proposal_id": p.id}, result=data.reason.strip()[:200])
         db.commit()
@@ -285,12 +349,13 @@ def decide(db: Session, user: User, case: Case, proposal_id: int, data: Decision
             db.add(msg)
             db.flush()  # unique(proposal_id) -> a second message is impossible
             out.message_id = msg.id
-            case.status = CaseStatus.DONE if p.kind == ProposalKind.SUMMARY else CaseStatus.WAITING_DOCUMENTS
+            if case.status != CaseStatus.DONE:
+                set_status(db, case, CaseStatus.DONE if p.kind == ProposalKind.SUMMARY
+                           else CaseStatus.WAITING_DOCUMENTS, actor_of(user))
         elif p.kind == ProposalKind.EXPORT:
             from app.dossiers.export import build_export  # B
             exp = build_export(db, case, p)
             out.export_id = exp.id
-        case.status_reason = None
         log_event(db, actor=actor_of(user), action="proposal.approved", case_id=case.id,
                   inputs={"proposal_id": p.id, "kind": p.kind, "edited": edited, "hash": new_hash[:16],
                           "recipient_client_id": p.recipient_client_id,
@@ -399,7 +464,8 @@ def correct_field(db: Session, user: User, case: Case, field_id: int, new_value:
         except AmountFormatError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
     db.add(nf)
-    case.status = CaseStatus.RECEIVED
+    if case.status != CaseStatus.DONE:
+        set_status(db, case, CaseStatus.RECEIVED, actor_of(user))
     log_event(db, actor=actor_of(user), action="field.corrected", case_id=case.id,
               inputs={"field_id": field_id, "name": f.name}, result=reason.strip()[:200])
     db.commit()
@@ -409,5 +475,6 @@ def correct_field(db: Session, user: User, case: Case, field_id: int, new_value:
 __all__ = [
     "Conflict", "StaleRevision", "UploadRejected", "create_case", "add_document", "mark_analyzing",
     "run_analysis_job", "create_proposal", "decide", "list_cases", "build_case_view", "client_messages",
-    "correct_field", "bump_revision", "content_hash",
+    "correct_field", "bump_revision", "content_hash", "set_status", "recover_interrupted_analyses",
+    "ALLOWED_TRANSITIONS", "IllegalTransition",
 ]

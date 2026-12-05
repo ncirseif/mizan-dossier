@@ -106,15 +106,28 @@ def messages(case_id: int, user: User = Depends(current_user), db: Session = Dep
 
 
 @router.get("/cases/{case_id}/exports/{export_id}")
-def download_export(case_id: int, export_id: int, user: User = Depends(require_accountant),
+def download_export(case_id: int, export_id: int, format: str = "csv", user: User = Depends(require_accountant),
                     db: Session = Depends(get_db)):
+    """CSV by default; ?format=xlsx for the Excel twin of the same approved export."""
+    from app.dossiers.export import xlsx_path
+
     case = load_case_for(user, case_id, db)
     exp = db.get(Export, export_id)
     if exp is None or exp.case_id != case.id:
         raise HTTPException(status_code=404, detail="Export introuvable")
-    log_event(db, actor=actor_of(user), action="export.downloaded", case_id=case.id, inputs={"export_id": exp.id})
+    if format not in {"csv", "xlsx"}:
+        raise HTTPException(status_code=400, detail="Format inconnu (csv ou xlsx)")
+    path, media, name = settings.export_dir / exp.stored_name, "text/csv; charset=utf-8", exp.filename
+    if format == "xlsx":
+        path = xlsx_path(exp)
+        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        name = exp.filename.rsplit(".", 1)[0] + ".xlsx"
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="Version Excel indisponible pour cet export")
+    log_event(db, actor=actor_of(user), action="export.downloaded", case_id=case.id,
+              inputs={"export_id": exp.id, "format": format})
     db.commit()
-    return FileResponse(settings.export_dir / exp.stored_name, media_type="text/csv", filename=exp.filename)
+    return FileResponse(path, media_type=media, filename=name)
 
 
 @router.get("/cases/{case_id}/audit")
