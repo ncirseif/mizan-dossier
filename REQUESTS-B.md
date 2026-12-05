@@ -1,55 +1,24 @@
 # REQUESTS-B — changes B needs outside `app/dossiers/` and `tests/dossiers/`
 
-## 🔴 URGENT for D (and Saif) — "Approuver" / "Refuser" never work in Chrome (found in a Chrome test)
-**Symptom:** clicking « Approuver et envoyer » shows a raw JSON page
-`{"detail":[{"type":"missing","loc":["body","action"],"msg":"Field required"}]}` (HTTP 422); nothing is sent.
-**Cause:** `app/ui/static/mizan.js` disables ALL submit buttons inside the `submit` handler. Chrome builds the
-form data *after* that handler, and a disabled button is not submitted → `action=approve` is missing.
-**Fix (`app/ui/static/mizan.js`, lines 4-8):**
-```js
-document.querySelectorAll("form").forEach((f) => {
-  f.addEventListener("submit", (e) => {
-    if (e.submitter && e.submitter.name) {          // keep the clicked button's value (approve / reject)
-      const h = document.createElement("input");
-      h.type = "hidden"; h.name = e.submitter.name; h.value = e.submitter.value;
-      f.appendChild(h);
-    }
-    f.querySelectorAll("button[type=submit]").forEach((b) => { b.disabled = true; });
-  });
-});
-```
-**Check:** open a case with a pending proposal, click « Approuver et envoyer » → green flash, client inbox +1.
-(The server side is safe either way: two parallel approvals still give exactly 1 message — tested in Chrome.)
+All v0 requests (mizan.js approve bug, recover at startup, CONTRACT.md) are merged in mizan-v1 — thanks.
+**Nothing new to change outside my folders in this zip.**
 
-## For Saif (A)
-
-### 1. `app/main.py` — recover analyses interrupted by a restart (IMPORTANT for the live demo)
-**Change:** in `lifespan`, right after `init_db()`:
-```python
-from app.core.db import SessionLocal
-from app.dossiers.service import recover_interrupted_analyses
-with SessionLocal() as db:
-    recover_interrupted_analyses(db)
-```
-**Why:** if the server stops during an analysis, the case stays `analyzing` and "Analyser" answers 409.
-This moves it to `manual_review` ("Analyse interrompue (redémarrage du serveur) : relancez l'analyse") and
-audits it. (Backup in place without this change: `mark_analyzing` accepts a new run when an analysis has been
-stuck for more than 10 min.) Test: `tests/dossiers/test_workflow.py::test_analysis_interrupted_by_restart_is_recovered`.
-
-### 2. `docs/CONTRACT.md` §2 — document what B added (signatures of existing functions are unchanged)
-Replace the line « **to add by B:** ... » by:
-```
-· `resolve_versions(db, case, actor="agent") -> list[dict]` rectificative -> old SUPERSEDED (new.replaces_id),
-  same supplier+number+amounts (photo then PDF) -> DUPLICATE (duplicate_of_id); doubt -> flagged for review
-· `classify_scope(db, case, actor="agent") -> list[dict]` bank fees / salaries / internal transfers / taxes /
-  cash withdrawals -> BankLine.in_scope=False + scope_reason
-· `find_candidates(db, case, bank_line_id) -> list[dict]` retained invoices whose amount = the debit, best label first
-· `retained_links(db, case)` justified links that count (used by totals and export)
-· `prioritize(summaries, today=None)` (optional `today` for tests)
-```
-and in `app.dossiers.service`: `set_status(db, case, new, actor, reason=None)` (only way to change a status,
-refuses illegal transitions, audited) · `recover_interrupted_analyses(db) -> int`.
-§4 route: `GET /api/cases/{id}/exports/{e}?format=xlsx` (default `csv`) — Excel twin of the same approved export.
+## What changed in B's zip since mizan-v1 (for D and Saif)
+1. **`CaseSummary.llm_used` is filled** (D's request) in `service._summary`, from the last `analysis.finished`
+   audit event (`AnalysisOutcome.llm_used`): `True` / `False` (stub or fallback ran → « IA indisponible ») /
+   `None` (never analysed). Hidden from clients (`None` in their views), like `status_reason`.
+   New helper: `service.last_llm_used(db, case_id) -> bool | None`.
+2. **Every control now has `expected` AND `observed`** (D's request, for the red equation). Values added:
+   | code | expected | observed |
+   |---|---|---|
+   | POSSIBLE_DUPLICATE | `1 exemplaire` | `aussi document <id>` |
+   | DOCUMENT_NOT_RETAINED | `active` | document status |
+   | AMBIGUOUS_MATCH | `1` | number of candidate invoices |
+   | DOCUMENT_ALREADY_USED | `1 débit` | `déjà ligne n° <row>` |
+   | CURRENCY_MATCH | invoice currency | bank line currency |
+   | PAYMENT_BEFORE_INVOICE | `≥ <invoice date>` | payment date |
+   (`FIELD_MISSING` keeps `expected` = field name, `observed` = `—`.)
+   Test: `tests/dossiers/test_checks.py::test_every_control_has_expected_and_observed`.
 
 ## For C (agent) — information, nothing to change on my side
 Recommended order after extraction, at the same `revision`:
@@ -61,6 +30,25 @@ Recommended order after extraction, at the same `revision`:
 4. `checks.case_alerts(db, case)` → the open problems to put in ONE reminder; `checks.totals(db, case)`.
 `case_alerts` also returns `wrong_period` (invoice outside the period, kept) and `review` (possible duplicate) items.
 Field `rectifies_invoice` (e.g. "A-103") is used when present; otherwise "A-103-R" next to "A-103", same supplier.
+
+**Wiring sketch for `app/agent/` (C owns it; the model chooses, my code decides).** Expose them as tools; each
+tool call → one `AgentStep` (tool, input ids, short output summary):
+```python
+from app.dossiers import checks
+TOOLS = {
+  "classify_scope":  lambda db, case, a: checks.classify_scope(db, case),           # -> [{bank_line_id, reason}]
+  "resolve_versions":lambda db, case, a: checks.resolve_versions(db, case),         # -> [{document_id, status|flag}]
+  "find_candidates": lambda db, case, a: checks.find_candidates(db, case, a["bank_line_id"]),
+  "link":            lambda db, case, a: checks.check_link(db, case, a["bank_line_id"],
+                                                           a.get("document_id"), a.get("reason", "")),
+  "case_alerts":     lambda db, case, a: checks.case_alerts(db, case),              # -> what goes in ONE reminder
+}
+```
+The model only sends ids (`bank_line_id`, `document_id`) — never amounts or a status: `check_link` computes the
+status. Then `service.create_proposal(db, case, kind, subject, body, revision=revision)` once.
+**Return `AnalysisOutcome(llm_used=True)` only when the model really answered**; `False` for the stub / fallback
+→ the UI shows « IA indisponible » (B reads it from the `analysis.finished` event).
+Want me to pair on it? Send me `app/agent/service.py` and I review the calls (I don't edit your folder).
 
 ## For D (UI) — suggestions
 - Export: add an « Excel » link next to the CSV one: same URL + `?format=xlsx`.

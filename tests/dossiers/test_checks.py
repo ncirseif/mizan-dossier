@@ -306,3 +306,41 @@ def test_start_of_scenario_counters(db, seeded):
     types = sorted(a["type"] for a in checks.case_alerts(db, case))
     assert types == ["conflict", "missing"]
     assert checks.totals(db, case).total_payable == 1_191_000
+
+
+# ---- UI contract: every control carries expected / observed (the review screen draws the red equation) ----
+def test_every_control_has_expected_and_observed(db, seeded):
+    u, case = _setup(db, seeded)
+    lines = add_bank(db, case, u, BANK + [("06/11/2026", "VIR ATLAS ATEL", "1191,000"),
+                                          ("16/11/2026", "VIR MED", "449,000")])
+    a101 = add_invoice(db, case, u, **A101)
+    a103r = add_invoice(db, case, u, **A103_R)                        # dated after the 23/11 payment
+    add_invoice(db, case, u, **A102)
+    add_invoice(db, case, u, name="Photo.jpg", mime="image/jpeg",      # same number, supplier unreadable
+                **dict(A102, supplier_name=None, matricule_fiscal=None))
+    add_invoice(db, case, u, **dict(A102, invoice_number="A-150", rectifies_invoice="Z-999"))
+    m1 = add_invoice(db, case, u, **invoice_fields("M-1", "Med Transport Démo", "9990301/E/A/M/000",
+                                                   "15/11/2026", "376,471", "71,529", "448,000"))
+    add_invoice(db, case, u, **invoice_fields("M-2", "Medina Bureau Démo", "9990302/F/A/M/000",
+                                              "15/11/2026", "376,471", "71,529", "448,000"))
+    bad = add_invoice(db, case, u, name="illisible.pdf", **A101)
+    bad.status = DocStatus.UNREADABLE
+    lines[1].currency = "EUR"
+    db.flush()
+
+    checks.resolve_versions(db, case)
+    checks.check_link(db, case, lines[0].id, a101.id)
+    checks.check_link(db, case, lines[4].id, a101.id)                  # same invoice, second debit
+    checks.check_link(db, case, lines[2].id, a103r.id)
+    checks.check_link(db, case, lines[5].id, m1.id)
+    checks.check_link(db, case, lines[1].id, bad.id)
+    for d in db.execute(select(Document).where(Document.case_id == case.id)).scalars():
+        if d.family == "invoice":
+            checks.check_invoice(db, case, d.id)
+
+    rows = list(db.execute(select(CheckResult).where(CheckResult.case_id == case.id)).scalars())
+    codes = {r.code for r in rows}
+    assert {"POSSIBLE_DUPLICATE", "RECTIFIES_UNKNOWN", "DOCUMENT_ALREADY_USED", "PAYMENT_BEFORE_INVOICE",
+            "AMBIGUOUS_MATCH", "DOCUMENT_NOT_RETAINED", "CURRENCY_MATCH", "PAYABLE_EQUALS_DEBIT"} <= codes
+    empty = [(r.code, r.expected, r.observed) for r in rows if not r.expected or not r.observed]
+    assert empty == []

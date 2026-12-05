@@ -25,13 +25,15 @@ def fake_agent(monkeypatch):
 
     class Fake:
         kind: str | None = ProposalKind.REMINDER
+        llm_used: bool = True
 
         def __call__(self, db, case_id, revision):
             if self.kind is None:
                 return AnalysisOutcome(case_id=case_id, revision=revision, ok=False, error="LLM indisponible")
             case = db.get(Case, case_id)
             p = service.create_proposal(db, case, self.kind, f"Sujet {self.kind}", "Corps", revision=revision)
-            return AnalysisOutcome(case_id=case_id, revision=revision, ok=True, proposal_ids=[p.id])
+            return AnalysisOutcome(case_id=case_id, revision=revision, ok=True, proposal_ids=[p.id],
+                                   llm_used=self.llm_used)
 
     fake = Fake()
     monkeypatch.setattr(agent, "run_analysis", fake)
@@ -225,3 +227,21 @@ def test_list_cases_is_prioritized(db, seeded, fake_agent):
     ranked = service.list_cases(db, expert)
     assert [s.id for s in ranked] == [second.id, first.id]
     assert ranked[0].priority_reason.startswith("attend votre validation")
+
+
+def test_summary_tells_whether_last_analysis_used_the_model(db, seeded, fake_agent):
+    sami, expert = seeded["users"]["sami"], seeded["users"]["expert"]
+    case = service.create_case(db, sami, "x", "2026-11")
+    assert service.build_case_view(db, expert, case).case.llm_used is None     # never analysed
+    case = _analyze(db, expert, case)
+    assert service.build_case_view(db, expert, case).case.llm_used is True
+    _approve(db, expert, case, _pending(db, case))
+    db.expire_all()
+    case = db.get(Case, case.id)
+    fake_agent.llm_used = False                                                 # stub / fallback ran
+    case = _analyze(db, expert, case)
+    assert service.build_case_view(db, expert, case).case.llm_used is False   # the LAST analysis counts
+    assert [s.llm_used for s in service.list_cases(db, expert)] == [False]
+    # internal detail: the client never sees it
+    assert service.build_case_view(db, sami, case).case.llm_used is None
+    assert [s.llm_used for s in service.list_cases(db, sami)] == [None]

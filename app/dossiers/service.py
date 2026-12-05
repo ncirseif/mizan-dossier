@@ -6,6 +6,7 @@ Public functions (used by app/ui and app/agent) are listed in docs/CONTRACT.md â
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from datetime import date, datetime, timedelta, timezone
 
@@ -42,6 +43,7 @@ from app.core.models import (
     DocFamily,
     Document,
     DocStatus,
+    Event,
     ExtractedField,
     Link,
     Message,
@@ -376,7 +378,22 @@ def _summary(db: Session, case: Case) -> CaseSummary:
         client_status=CaseStatus.CLIENT_VIEW.get(case.status, "received"), status_reason=case.status_reason,
         revision=case.revision, due_date=case.due_date, created_at=case.created_at, updated_at=case.updated_at,
         counters=checks.counters(db, case),
+        llm_used=last_llm_used(db, case.id),
     )
+
+
+def last_llm_used(db: Session, case_id: int) -> bool | None:
+    """Did the last finished analysis of this case use the model? Read from its audit event
+    (AnalysisOutcome.llm_used). None = no analysis finished yet, or an old event without the flag."""
+    raw = db.execute(select(Event.inputs_json).where(
+        Event.case_id == case_id, Event.action == "analysis.finished").order_by(Event.seq.desc()).limit(1)).scalar()
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw).get("llm_used")
+    except (ValueError, AttributeError):
+        return None
+    return value if isinstance(value, bool) else None
 
 
 def list_cases(db: Session, user: User) -> list[CaseSummary]:
@@ -385,6 +402,9 @@ def list_cases(db: Session, user: User) -> list[CaseSummary]:
         q = q.where(Case.client_id == user.client_id)
     cases = list(db.execute(q).scalars())
     summaries = [_summary(db, c) for c in cases]
+    if user.role != Role.ACCOUNTANT:
+        for sm in summaries:
+            sm.llm_used = None   # internal: clients never see how the agent ran
     return checks.prioritize(summaries)
 
 
@@ -402,6 +422,7 @@ def build_case_view(db: Session, user: User, case: Case) -> CaseView:
     )
     if not is_acc:
         view.case.status_reason = None
+        view.case.llm_used = None
         view.case.status = view.case.client_status
         return view
     rev = case.revision

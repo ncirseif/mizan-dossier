@@ -493,7 +493,8 @@ def resolve_versions(db: Session, case: Case, actor: str = "agent") -> list[dict
             else:
                 flag(other["doc"].id, "POSSIBLE_DUPLICATE",
                      f"Peut-être la même facture que le document {keeper['doc'].id} (numéro « {other['number_raw']} »)"
-                     " mais fournisseur ou montants illisibles : revue")
+                     " mais fournisseur ou montants illisibles : revue",
+                     expected="1 exemplaire", observed=f"aussi document {keeper['doc'].id}")
 
     db.flush()
     changes: list[dict] = []
@@ -610,7 +611,7 @@ def check_link(db: Session, case: Case, bank_line_id: int, document_id: int | No
     if doc.status in (DocStatus.UNREADABLE, DocStatus.REJECTED):
         review.append(f"pièce « {doc.original_name} » {doc.status}")
         _add(db, case, "DOCUMENT_NOT_RETAINED", False, f"Pièce « {doc.original_name} » non exploitable : revue",
-             document_id=doc.id, bank_line_id=bank_line_id, observed=doc.status)
+             document_id=doc.id, bank_line_id=bank_line_id, expected=DocStatus.ACTIVE, observed=doc.status)
 
     inv_checks = check_invoice(db, case, doc.id)
     all_doc_checks = inv_checks + [c for c in _doc_checks(db, case, doc.id) if c.code in VERSION_CODES]
@@ -652,24 +653,27 @@ def check_link(db: Session, case: Case, bank_line_id: int, document_id: int | No
                        " : choix humain requis")
                 review.append(msg)
                 _add(db, case, "AMBIGUOUS_MATCH", False, msg, document_id=doc.id, bank_line_id=bank_line_id,
-                     observed=str(len(rivals) + 1))
+                     expected="1", observed=str(len(rivals) + 1))
     used = _used_elsewhere(db, case, doc.id, bank_line_id)
     if used is not None:
         msg = f"Pièce déjà rapprochée avec la ligne bancaire n° {used} : ne peut justifier deux débits"
         review.append(msg)
-        _add(db, case, "DOCUMENT_ALREADY_USED", False, msg, document_id=doc.id, bank_line_id=bank_line_id)
+        _add(db, case, "DOCUMENT_ALREADY_USED", False, msg, document_id=doc.id, bank_line_id=bank_line_id,
+             expected="1 débit", observed=f"déjà ligne n° {used}")
 
     cur = _t(fm, "currency")
     if cur is not None and normalize_text(cur) in {"TND", "DT"} and (bl.currency or "TND").upper() != "TND":
         msg = f"Devise du relevé {bl.currency} ≠ devise de la facture {cur}"
         review.append(msg)
-        _add(db, case, "CURRENCY_MATCH", False, msg, document_id=doc.id, bank_line_id=bank_line_id)
+        _add(db, case, "CURRENCY_MATCH", False, msg, document_id=doc.id, bank_line_id=bank_line_id,
+             expected=cur, observed=bl.currency)
 
     inv_date = parse_date(_t(fm, "invoice_date"))
     if inv_date and bl.op_date and bl.op_date < inv_date:
         msg = f"Paiement du {_fmt_date(bl.op_date)} antérieur à la facture du {inv_date:%d/%m/%Y}"
         notes.append(msg)
-        _add(db, case, "PAYMENT_BEFORE_INVOICE", False, msg, document_id=doc.id, bank_line_id=bank_line_id)
+        _add(db, case, "PAYMENT_BEFORE_INVOICE", False, msg, document_id=doc.id, bank_line_id=bank_line_id,
+             expected=f"≥ {inv_date:%d/%m/%Y}", observed=_fmt_date(bl.op_date))
 
     if conflict:
         status, why = LinkStatus.CONFLICT, "; ".join(conflict + review)
