@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -54,6 +55,27 @@ class LLMResponse:
     tool_calls: list[ToolCall] = field(default_factory=list)
     stop_reason: str = ""
     latency_s: float = 0.0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+
+# Cost measurement: model calls and tokens per case (Ollama/OpenAI `usage`, Anthropic `usage`). In memory only.
+USAGE: dict[int | None, dict[str, float]] = {}
+_USAGE_LOCK = threading.Lock()
+
+
+def usage_of(case_id: int | None) -> dict[str, float]:
+    with _USAGE_LOCK:
+        return dict(USAGE.get(case_id, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0}))
+
+
+def _count(case_id: int | None, res: "LLMResponse") -> None:
+    with _USAGE_LOCK:
+        u = USAGE.setdefault(case_id, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0})
+        u["calls"] += 1
+        u["prompt_tokens"] += res.prompt_tokens
+        u["completion_tokens"] += res.completion_tokens
+        u["seconds"] += res.latency_s
 
 
 def record_payload(case_id: int | None, payload: dict[str, Any]) -> None:
@@ -162,7 +184,9 @@ def _chat_openai(system, messages, tools, max_tokens, transport=None, model=None
     usage = data.get("usage") or {}
     if usage.get("prompt_tokens"):
         log.info("llm tokens prompt=%s completion=%s", usage.get("prompt_tokens"), usage.get("completion_tokens"))
-    return LLMResponse(text=text, tool_calls=calls, stop_reason=choice.get("finish_reason") or "")
+    return LLMResponse(text=text, tool_calls=calls, stop_reason=choice.get("finish_reason") or "",
+                       prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                       completion_tokens=int(usage.get("completion_tokens") or 0))
 
 
 # ---- Anthropic (optional) -----------------------------------------------------------------
@@ -211,7 +235,10 @@ def _chat_anthropic(system, messages, tools, max_tokens, model=None) -> LLMRespo
         raise LLMUnavailable("Le modèle a refusé la requête : revue manuelle")
     text = "".join(b.text for b in resp.content if b.type == "text")
     calls = [ToolCall(id=b.id, name=b.name, arguments=dict(b.input)) for b in resp.content if b.type == "tool_use"]
-    return LLMResponse(text=text, tool_calls=calls, stop_reason=resp.stop_reason or "")
+    u = getattr(resp, "usage", None)
+    return LLMResponse(text=text, tool_calls=calls, stop_reason=resp.stop_reason or "",
+                       prompt_tokens=int(getattr(u, "input_tokens", 0) or 0),
+                       completion_tokens=int(getattr(u, "output_tokens", 0) or 0))
 
 
 # ---- Public entry point -------------------------------------------------------------------
@@ -230,6 +257,7 @@ def chat(*, system: str, messages: list[dict], tools: list[dict] | None = None,
         res = _chat_openai(system, messages, tools, max_tokens, transport=transport, model=model,
                            json_mode=json_mode, json_schema=json_schema)
     res.latency_s = round(time.monotonic() - t0, 2)
+    _count(case_id, res)
     log.info("llm %s %s %.1fs tools=%s", settings.llm_provider, model or settings.llm_model, res.latency_s,
              [c.name for c in res.tool_calls])
     return res

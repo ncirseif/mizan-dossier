@@ -20,10 +20,12 @@ from app.agent.llm import LLMResponse, ToolCall
 
 
 class FakeModel:
-    def __init__(self, mode: str = "good", photo: dict | None = None, period: str = "2026-11"):
+    def __init__(self, mode: str = "good", photo: dict | None = None, period: str = "2026-11",
+                 subject: str | None = None, intro: str | None = None):
         self.mode = mode            # good | bad_amounts | unknown_tool | no_tools | down | down_in_loop
         self.photo = photo          # JSON returned for an image (vision); None -> nothing readable
         self.period = period
+        self.subject, self.intro = subject, intro   # force what qwen3 sometimes wrote (raw text, totals)
         self.calls = 0
         self.tool_turns: list[list[str]] = []
         self.offered: list[list[str]] = []   # tool names offered to the model at each turn
@@ -96,10 +98,10 @@ class FakeModel:
             nxt = last["proposition_attendue"]
             if nxt == "link":
                 return [ToolCall(self._id(), "list_bank_lines", {})]
-            intro = "Après analyse de votre relevé, voici le point sur votre dossier."
+            intro = self.intro or "Après analyse de votre relevé, voici le point sur votre dossier."
             if self.mode == "bad_amounts":
                 intro += " Merci de régler aussi 999 999,000 TND (facture Z-999)."
-            subject = "Pièces à compléter" if nxt == "propose_reminder" else "Votre dossier est complet"
+            subject = self.subject or ("Pièces à compléter" if nxt == "propose_reminder" else "Votre dossier est complet")
             return [ToolCall(self._id(), nxt, {"subject": subject, "intro": intro})]
         return [ToolCall(self._id(), "get_alerts", {})]
 

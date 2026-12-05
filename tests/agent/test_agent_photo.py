@@ -45,8 +45,13 @@ def test_photo_without_vision_is_to_check_then_typed_by_accountant_then_pdf_is_a
     assert any("À VÉRIFIER" in s and "jamais envoyée à un service distant" in s for s in _trace(db, case))
     fields = {f.name: f for f in db.execute(select(ExtractedField).where(ExtractedField.document_id == photo.id)).scalars()}
     assert fields["amount_payable"].value_millimes is None and fields["amount_payable"].quality == "unreadable"
+    # a photo WAITING FOR THE CABINET is not an unreadable photo: nothing is asked of the client about it
     [p] = pending(db, case)
-    assert "Photo_facture_Sahel.jpg" in p.body and "239,000" in p.body   # the client is told the photo is unusable
+    assert "Photo_facture_Sahel.jpg" not in p.body and "illisible" not in p.body and "copie lisible" not in p.body
+    assert "239,000" not in p.body and "PRLV SAHEL PAP" not in p.body    # the client already sent that invoice
+    assert "100,000" in p.body                                            # the CAP gap is still asked
+    sahel = links_by_label(db, case)["PRLV SAHEL PAP"]
+    assert sahel.status == "review" and "saisie du cabinet attendue" in sahel.reason
     assert checks.counters(db, case).justified == 1
 
     # 2) the accountant reads the photo and types the values (correct_field = the « revue » of the cahier)

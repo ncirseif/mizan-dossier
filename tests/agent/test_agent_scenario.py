@@ -245,18 +245,21 @@ def test_blurry_photo_asks_for_a_readable_copy(db, seeded, monkeypatch):
     assert "Photo_illisible.jpg" in p.body
 
 
-def test_unread_photo_reply_is_mentioned_only_while_a_debit_is_missing(db, seeded, monkeypatch):
-    """No vision model: a photo-only reply must not be silently ignored; photo + PDF still ends in a summary."""
+def test_photo_waiting_for_the_cabinet_asks_nothing_of_the_client(db, seeded, monkeypatch):
+    """No vision model, everything else justified: no client message at all, manual review with an explicit reason.
+    A truly blurred photo is a different case (copy requested): see test_blurry_photo_asks_for_a_readable_copy."""
     install_fake_model(monkeypatch)
     case = make_case(db, seeded, START)
     run_analysis(db, case.id, case.revision)
     db.commit()
     add(db, seeded, case, [DEMO / "02-reponse" / "Facture_A-103-R_Cap_rectificative.pdf",
                            DEMO / "02-reponse" / "Photo_facture_Sahel.jpg"])
-    run_analysis(db, case.id, case.revision)
+    out = run_analysis(db, case.id, case.revision)
     db.commit()
-    [p] = pending(db, case)
-    assert p.kind == "reminder" and "Photo_facture_Sahel.jpg" in p.body and "239,000" in p.body
+    assert pending(db, case) == []                                     # nothing for the client
+    assert not out.ok and "saisissez" in out.error and "Photo_facture_Sahel.jpg" in out.error
+    assert links_by_label(db, case)["PRLV SAHEL PAP"].status == "review"
+    assert any(s.tool == "attente_cabinet" for s in steps(db, case))
     add(db, seeded, case, [DEMO / "02-reponse" / "Facture_A-102_Sahel.pdf"])
     run_analysis(db, case.id, case.revision)
     db.commit()

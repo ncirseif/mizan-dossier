@@ -18,6 +18,7 @@ import time
 
 from sqlalchemy.orm import Session
 
+from app.agent import llm
 from app.agent.llm import LLMUnavailable
 from app.agent.loop import AgentRun
 from app.core.audit import log_event
@@ -36,6 +37,7 @@ def run_analysis(db: Session, case_id: int, revision: int) -> AnalysisOutcome:
                                error="Dossier modifié avant l'analyse : une nouvelle analyse est nécessaire")
     t0 = time.monotonic()
     run = AgentRun(db, case, revision)
+    u0 = llm.usage_of(case_id)
     try:
         run.prepare()
         if run.llm_down:
@@ -52,17 +54,38 @@ def run_analysis(db: Session, case_id: int, revision: int) -> AnalysisOutcome:
         msg = (str(e) or "Modèle indisponible").replace(" : revue manuelle", "")
         run.complete_by_rules(propose=False, why=f"modèle indisponible : {msg}")
         run.post_checks()
+        _record_cost(run, case_id, u0)
         log_event(db, actor="agent", action="agent.llm_unavailable", case_id=case_id,
                   inputs={"revision": revision, "steps": run.step_no}, result=msg[:200])
         return AnalysisOutcome(case_id=case_id, revision=revision, ok=False, steps=run.step_no,
                                intent=run.intent, period=run.period,
                                error=f"{msg} — revue manuelle (pièces lues et rapprochements conservés)",
                                llm_used=False)
+    cost = _record_cost(run, case_id, u0)
+    if run.waiting_cabinet:   # photo waiting for the cabinet's entry and nothing else to ask the client
+        log_event(db, actor="agent", action="agent.waiting_cabinet", case_id=case_id,
+                  inputs={"revision": revision, "steps": run.step_no})
+        return AnalysisOutcome(case_id=case_id, revision=revision, ok=False, steps=run.step_no, intent=run.intent,
+                               period=run.period, llm_used=run.llm_used,
+                               error=f"À vérifier par le cabinet : photo reçue ({run.waiting_cabinet}), saisissez ses "
+                                     "champs puis relancez l'analyse (aucune demande au client)")
     llm_used = run.llm_used and not run.rule_completed
     log_event(db, actor="agent", action="agent.analysis", case_id=case_id,
               inputs={"revision": revision, "steps": run.step_no, "model_calls": run.turns,
                       "proposals": run.proposal_ids, "llm_used": llm_used, "rule_completed": run.rule_completed,
-                      "seconds": round(time.monotonic() - t0, 1)})
+                      "seconds": round(time.monotonic() - t0, 1), "tokens_in": cost["prompt_tokens"],
+                      "tokens_out": cost["completion_tokens"]})
     return AnalysisOutcome(case_id=case_id, revision=revision, ok=True, steps=run.step_no,
                            proposal_ids=run.proposal_ids, intent=run.intent,
                            period=run.period, llm_used=llm_used)
+
+
+def _record_cost(run: AgentRun, case_id: int, before: dict) -> dict:
+    """Model calls and tokens of THIS analysis (for the cost slide). Local Ollama = 0 TND of API."""
+    now = llm.usage_of(case_id)
+    d = {k: (now[k] - before.get(k, 0)) for k in ("calls", "prompt_tokens", "completion_tokens", "seconds")}
+    d = {k: (round(v, 1) if k == "seconds" else int(v)) for k, v in d.items()}
+    run.trace("cout_modele", d, f"{d['calls']} appel(s) au modèle · {d['prompt_tokens']} tokens en entrée · "
+              f"{d['completion_tokens']} tokens en sortie · {d['seconds']} s de calcul · coût API : 0 TND "
+              "(modèle local, aucune donnée hors du cabinet)", "Mesure du coût par analyse")
+    return d

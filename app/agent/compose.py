@@ -57,16 +57,26 @@ class Facts:
 
     @property
     def has_problems(self) -> bool:
-        return bool(self.items)
+        return bool(self.items)       # a pending photo also blocks the summary
+
+    @property
+    def client_items(self) -> list[Item]:
+        """What the CLIENT is asked about (a photo waiting for the cabinet's entry is never asked again)."""
+        return [it for it in self.items if it.kind != "pending_photo"]
+
+    @property
+    def waiting_cabinet(self) -> bool:
+        """Only the cabinet can move the case forward (photo to type in): no message to the client."""
+        return bool(self.items) and not self.client_items
 
     @property
     def journal_only(self) -> bool:
         """3/3 justified but the purchase journal still disagrees: ask ONLY for the corrected journal."""
-        return bool(self.items) and all(it.is_journal for it in self.items)
+        return bool(self.client_items) and all(it.is_journal for it in self.client_items)
 
     def required_amounts(self) -> set[int]:
         req = set()
-        for it in self.items:
+        for it in self.client_items:
             if it.debit is not None:
                 req.add(it.debit)
             if it.diff:
@@ -97,6 +107,20 @@ def _period_label(period: str | None, lang: str) -> str:
         return {"fr": "de la période", "en": "for the period", "ar": "للفترة"}.get(lang, "de la période")
     y, m = period.split("-")
     return {"fr": f"de {m}/{y}", "en": f"for {m}/{y}", "ar": f"لشهر {m}/{y}"}.get(lang, f"de {m}/{y}")
+
+
+def pending_photos(db: Session, case: Case, links: list[Link] | None = None) -> list[Document]:
+    """Active photos not linked to any debit and without a readable amount: waiting for the cabinet's entry."""
+    if links is None:
+        links = list(db.execute(select(Link).where(Link.case_id == case.id, Link.revision == case.revision)).scalars())
+    linked = {lk.document_id for lk in links if lk.document_id}
+    out = []
+    for d in db.execute(select(Document).where(Document.case_id == case.id, Document.status == DocStatus.ACTIVE,
+                                               Document.mime.like("image/%")).order_by(Document.id)).scalars():
+        pay = checks.field_map(db, case, d.id).get("amount_payable")
+        if d.id not in linked and (pay is None or pay.value_millimes is None):
+            out.append(d)
+    return out
 
 
 def build_facts(db: Session, case: Case, review_candidates: dict[int, list[str]] | None = None,
@@ -161,17 +185,16 @@ def build_facts(db: Session, case: Case, review_candidates: dict[int, list[str]]
     for d in db.execute(select(Document).where(Document.case_id == case.id,
                                                Document.status == DocStatus.UNREADABLE)).scalars():
         items.append(Item("unreadable", doc_name=d.original_name, reason=d.status_reason or ""))
-    # A photo nobody could read (no local vision model): if a debit is still unexplained, the client must know
-    # that the photo they sent was not usable -> ask for a readable copy. If every debit is justified, ignore it.
-    if any(it.kind in ("missing", "review") for it in items):
-        linked = {lk.document_id for lk in links if lk.document_id}
-        for d in db.execute(select(Document).where(Document.case_id == case.id, Document.status == DocStatus.ACTIVE,
-                                                   Document.mime.like("image/%"))).scalars():
-            pay = checks.field_map(db, case, d.id).get("amount_payable")
-            if d.id not in linked and (pay is None or pay.value_millimes is None):
-                items.append(Item("unreadable", doc_name=d.original_name,
-                                  reason="Photo reçue mais non exploitable automatiquement : merci d'envoyer le PDF "
-                                         "d'origine ou un scan net."))
+    # A photo waiting for the CABINET's entry (no vision model) is not an unreadable photo: nothing is asked of the
+    # client. Any debit still unexplained may be that very invoice -> « à vérifier — photo reçue, saisie du cabinet
+    # attendue » (internal item, never in a client message). A truly blurred photo is UNREADABLE -> copy requested.
+    waiting = pending_photos(db, case, links)
+    if waiting:
+        names = ", ".join(d.original_name for d in waiting)
+        for it in items:
+            if it.kind == "missing" or (it.kind == "review" and not it.number and not it.candidates):
+                it.kind, it.doc_name = "pending_photo", names
+                it.reason = f"à vérifier — photo reçue ({names}), saisie du cabinet attendue"
     out_scope = [f"{b.op_date:%d/%m/%Y} « {b.label} » {format_tnd(b.amount_millimes)} TND ({b.scope_reason or 'hors périmètre'})"
                  if b.op_date else f"« {b.label} »" for b in lines.values() if not b.in_scope]
     for j in journal or []:   # purchase-journal issues found by B's check_journal (docs/CONTRACT.md §6)
@@ -219,7 +242,10 @@ def facts_text(f: Facts) -> str:
     """Compact neutral facts for the model (French)."""
     out = []
     for it in f.items:
-        if it.is_journal:
+        if it.kind == "pending_photo":
+            out.append(f"- À VÉRIFIER PAR LE CABINET : débit du {it.date} « {it.label} » {format_tnd(it.debit)} TND — "
+                       f"photo reçue ({it.doc_name}), saisie du cabinet attendue. NE RIEN DEMANDER AU CLIENT.")
+        elif it.is_journal:
             out.append(f"- JOURNAL ({_journal_kind_fr(it)}) : {_journal_where(it)} : " + (
                 f"journal {format_tnd(it.journal_amount)} TND" if it.journal_amount is not None else "montant illisible")
                 + (f", débit du {it.date} « {it.label} » {format_tnd(it.debit)} TND" if it.debit is not None else "")
@@ -278,7 +304,7 @@ def verify(f: Facts, subject: str, body: str) -> list[str]:
     if bad_numbers:
         problems.append("numéro(s) de facture inventé(s) : " + ", ".join(sorted(bad_numbers)))
     low = text.lower()
-    for it in f.items:
+    for it in f.client_items:
         if it.kind == "unreadable" and it.doc_name and it.doc_name not in text:
             problems.append(f"pièce illisible non citée : {it.doc_name}")
         if it.label and it.label.lower() not in low:
@@ -310,13 +336,56 @@ def _opening(L: str, intro: str | None, default: str) -> list[str]:
     return [_t(L, "Bonjour,", "Hello,", "السلام عليكم،"), "", (intro or default).strip(), ""]
 
 
-def verify_intro(f: Facts, subject: str, intro: str) -> list[str]:
-    """Hybrid message: the model writes only subject + intro, code inserts every fact. The intro may quote a
-    figure / date / invoice number only if it exists in the facts, and must not contain placeholders."""
-    text = f"{subject}\n{intro}"
+_MONTHS = {
+    "fr": ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
+           "novembre", "décembre"],
+    "en": ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+           "November", "December"],
+    "ar": ["جانفي", "فيفري", "مارس", "أفريل", "ماي", "جوان", "جويلية", "أوت", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"],
+}
+
+
+def month_label(period: str | None, lang: str) -> str:
+    """'2026-11' -> 'novembre 2026' / 'November 2026' / 'نوفمبر 2026'."""
+    if not period or not re.fullmatch(r"\d{4}-\d{2}", period):
+        return ""
+    y, m = period.split("-")
+    return f"{_MONTHS.get(lang, _MONTHS['fr'])[int(m) - 1]} {y}"
+
+
+def subject_for(kind: str, f: Facts) -> str:
+    """The subject is built by the CODE from the kind of message and the period (never the client's raw text)."""
+    L, mon = f.lang, month_label(f.period, f.lang)
+    suffix = f" — {mon}" if mon else ""
+    if kind == "summary":
+        return _t(L, "Dossier complet", "File complete", "الملف مكتمل") + suffix
+    if kind == "clarification":
+        return _t(L, "Précision sur la période de votre demande", "Clarification about the period of your request",
+                  "توضيح بخصوص فترة طلبكم")
+    if f.journal_only:
+        return _t(L, "Journal des achats à corriger", "Purchase journal to correct", "دفتر المشتريات يحتاج تصحيحا") + suffix
+    kinds = {it.kind for it in f.client_items}
+    missing = bool(kinds & {"missing", "review"})
+    gaps = bool(kinds - {"missing", "review"})
+    if missing and gaps:
+        s = _t(L, "Pièces manquantes et écarts", "Missing documents and differences", "وثائق ناقصة وفوارق")
+    elif missing:
+        s = _t(L, "Pièces manquantes", "Missing documents", "وثائق ناقصة")
+    else:
+        s = _t(L, "Écarts à régulariser", "Differences to settle", "فوارق يجب تسويتها")
+    return s + suffix
+
+
+def verify_intro(f: Facts, subject: str, intro: str, kind: str = "reminder") -> list[str]:
+    """Hybrid message: the model writes only an intro sentence, code inserts every fact and builds the subject.
+    The intro may quote a figure / date / invoice number only if it exists in the facts; a SUMMARY intro may quote
+    no amount at all (the code writes the totals: never twice); no placeholders; case language."""
+    text = intro
     problems = []
-    if not subject.strip() or len(intro.strip()) < 15:
-        problems.append("objet ou introduction vide")
+    if len(intro.strip()) < 15:
+        problems.append("introduction vide")
+    if kind == "summary" and _money_in(intro):
+        problems.append("montant dans l'introduction de la synthèse (le code écrit les totaux)")
     if len(intro) > 600:
         problems.append("introduction trop longue")
     if re.search(r"\[[^\]\n]{2,40}\]|<[^>\n]{2,40}>|\{[^}\n]{2,40}\}", text):
@@ -341,24 +410,20 @@ def verify_intro(f: Facts, subject: str, intro: str) -> list[str]:
 def template_reminder(f: Facts, intro: str | None = None, subject: str | None = None) -> tuple[str, str]:
     L = f.lang
     per = _period_label(f.period, L)
+    subj = subject_for("reminder", f)   # built by the code (the model's suggestion is only traced)
     if f.journal_only:
-        if subject and not re.search(r"journal|دفتر", subject, re.I):
-            subject = None  # the client must see at a glance that only the journal is concerned
-        subj = subject or _t(L, f"Journal des achats à corriger {per}", f"Purchase journal to correct {per}",
-                             f"دفتر المشتريات يحتاج تصحيحا {per}")
         default = _t(L, f"Toutes vos opérations bancaires {per} sont justifiées par vos factures. Seul votre journal "
                         "des achats présente encore un écart :",
                      f"All your bank operations {per} are matched with your invoices. Only your purchase journal "
                      "still shows a difference:",
                      f"كل عملياتكم البنكية {per} مبررة بفواتيركم. يبقى فقط فارق في دفتر المشتريات:")
     else:
-        subj = subject or _t(L, f"Pièces à compléter {per}", f"Documents needed {per}", f"وثائق ناقصة {per}")
         default = _t(L, f"Après analyse de votre relevé bancaire {per}, nous avons besoin des éléments suivants :",
                      f"After reviewing your bank statement {per}, we need the following:",
                      f"بعد مراجعة كشف حسابكم البنكي {per}، نحتاج إلى ما يلي:")
     parts = _opening(L, intro, default)
     tnd = " TND"
-    for it in f.items:
+    for it in f.client_items:
         amt = format_tnd(it.debit) + tnd if it.debit is not None else ""
         if it.is_journal:
             where = _t(L, f"feuille « {it.sheet or '?'} », cellule {it.cell or '?'}",
@@ -425,7 +490,7 @@ def template_summary(f: Facts, intro: str | None = None, subject: str | None = N
     L = f.lang
     per = _period_label(f.period, L)
     t = f.totals
-    subj = subject or _t(L, f"Votre dossier {per} est complet", f"Your file {per} is complete", f"ملفكم {per} مكتمل")
+    subj = subject_for("summary", f)
     body = (_opening(L, intro, "") if intro else [_t(L, "Bonjour,", "Hello,", "السلام عليكم،"), ""]) + [
             _t(L, f"Votre dossier {per} est complet : {f.justified} débit(s) justifié(s) par vos factures.",
                f"Your file {per} is complete: {f.justified} debit(s) matched with your invoices.",

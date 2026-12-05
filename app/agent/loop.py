@@ -132,6 +132,7 @@ class AgentRun:
         self.proposal_ids: list[int] = []
         self.rule_completed = False
         self.stop_reason = ""
+        self.waiting_cabinet: str | None = None   # photo(s) waiting for the cabinet's entry: no client message
 
     # ---- infrastructure ------------------------------------------------------------------------
     def trace(self, tool: str, inp: dict, out: str, rationale: str | None = None) -> None:
@@ -584,13 +585,17 @@ class AgentRun:
     def _review_link(self, bl: BankLine, cands: list[matching.Candidate], note: str = "") -> Link:
         nums = [c.inv.number or c.inv.name for c in cands if c.amount_ok][:4]
         self.review_candidates[bl.id] = nums
+        return self._status_link(bl, LinkStatus.REVIEW,
+                                 f"Plusieurs factures correspondent exactement au débit de {format_tnd(bl.amount_millimes)} "
+                                 f"TND ({', '.join(nums)}) : choix humain requis" + (f" — {note}" if note else ""))
+
+    def _status_link(self, bl: BankLine, status: str, reason: str) -> Link:
+        """A link with no document decided by a plain rule (ambiguity / photo awaiting the cabinet's entry)."""
         self.db.execute(delete(Link).where(Link.case_id == self.case.id, Link.bank_line_id == bl.id,
                                            Link.revision == self.revision))
         self.db.execute(delete(CheckResult).where(CheckResult.case_id == self.case.id, CheckResult.bank_line_id == bl.id,
                                                   CheckResult.revision == self.revision))
-        link = Link(case_id=self.case.id, bank_line_id=bl.id, document_id=None, status=LinkStatus.REVIEW,
-                    reason=(f"Plusieurs factures correspondent exactement au débit de {format_tnd(bl.amount_millimes)} TND "
-                            f"({', '.join(nums)}) : choix humain requis" + (f" — {note}" if note else ""))[:500],
+        link = Link(case_id=self.case.id, bank_line_id=bl.id, document_id=None, status=status, reason=reason[:500],
                     revision=self.revision)
         self.db.add(link)
         self.db.flush()
@@ -627,6 +632,12 @@ class AgentRun:
         for k, v in list(self.used_docs.items()):
             if v == bl.id:
                 del self.used_docs[k]
+        if doc_id is None:
+            waiting = compose.pending_photos(self.db, self.case)
+            if waiting:   # no invoice found, but a photo waits for the cabinet's entry: it may be this one
+                return self._status_link(bl, LinkStatus.REVIEW,
+                                         f"À vérifier — photo reçue ({', '.join(d.original_name for d in waiting)}), "
+                                         "saisie du cabinet attendue (aucune demande au client)")
         link = checks.check_link(self.db, self.case, bl.id, doc_id, reason=(note or reason or "")[:150])
         if doc_id is not None:
             self.used_docs[doc_id] = bl.id
@@ -675,29 +686,32 @@ class AgentRun:
             raise ToolError("aucune alerte : utilise propose_summary")
         if kind == ProposalKind.SUMMARY and facts.has_problems:
             raise ToolError(f"il reste {len(facts.items)} alerte(s) : utilise propose_reminder")
-        subject = str(a.get("subject") or "").strip()[:150]
+        suggested = str(a.get("subject") or "").strip()[:150]
         if kind == ProposalKind.CLARIFICATION:
             body = str(a.get("body") or a.get("intro") or "").strip()
             facts.required_amounts = lambda: set()  # noqa: E731 — a question quotes no figure
-            problems = compose.verify(facts, subject, body)
-            if problems or not subject:
-                subject, body = self._template(kind, facts)
-                origin = "gabarit (texte du modèle rejeté : " + "; ".join(problems or ["objet vide"])[:300] + ")"
+            problems = compose.verify(facts, "", body)
+            if problems:
+                _, body = self._template(kind, facts)
+                origin = "gabarit (texte du modèle rejeté : " + "; ".join(problems)[:300] + ")"
             else:
                 body = compose.wrap_message(self.case.lang, body)
-                origin = "rédigé par le modèle, vérifié par le code"
+                origin = "question rédigée par le modèle, vérifiée par le code"
         else:
-            # HYBRID: the model writes subject + intro; the code inserts every fact (dates, labels, amounts,
-            # differences) and the closing. No figure reaches the client without coming from the code.
+            # HYBRID: the model writes one intro sentence; the code inserts every fact (dates, labels, amounts,
+            # differences), the closing and the subject. No figure reaches the client without coming from the code.
             intro = str(a.get("intro") or a.get("body") or "").strip()
-            problems = compose.verify_intro(facts, subject, intro)
+            problems = compose.verify_intro(facts, suggested, intro, kind=kind)
+            tpl = compose.template_reminder if kind == ProposalKind.REMINDER else compose.template_summary
             if problems:
-                subject, body = self._template(kind, facts)
+                _, body = tpl(facts)
                 origin = "gabarit (introduction du modèle rejetée : " + "; ".join(problems)[:300] + ")"
             else:
-                tpl = compose.template_reminder if kind == ProposalKind.REMINDER else compose.template_summary
-                subject, body = tpl(facts, intro=intro, subject=subject)
-                origin = "objet et introduction rédigés par le modèle, faits insérés et vérifiés par le code"
+                _, body = tpl(facts, intro=intro)
+                origin = "introduction rédigée par le modèle, faits insérés et vérifiés par le code"
+        subject = compose.subject_for(kind, facts)     # never the client's raw text, never the model's free text
+        if suggested and suggested != subject:
+            origin += f" ; objet normalisé par le code (proposé : « {suggested[:60]} »)"
         p = create_proposal(self.db, self.case, kind, subject, body, revision=self.revision)
         self.proposal_ids.append(p.id)
         return ({"ok": True, "proposition": p.id, "statut": "en attente de validation par le comptable"},
@@ -741,6 +755,20 @@ class AgentRun:
         return json.dumps(obs, ensure_ascii=False, default=str), ok
 
     # ---- 2. the loop -----------------------------------------------------------------------------
+    def _next_step_hint(self) -> str:
+        """After a text-only answer, tell the small model the exact next call (seen with qwen3 on a debit without
+        any candidate invoice: it wrote prose instead of link(..., document_id=0))."""
+        if self.intent is None:
+            return "Réponds par un appel d'outil. Prochaine étape : understand_request."
+        un = self.unlinked()
+        if un:
+            calls = [f"link(bank_line_id={b.id}, document_id=" + (str(c[0]["document_id"]) if c else "0") + ")"
+                     for b in un for c in [self._cands_brief(b, k=1)]]
+            return "Réponds par un appel d'outil. Débits encore à traiter : " + " ; ".join(calls[:6])
+        names = [t["name"] for t in self.offered_tools() if t["name"].startswith("propose_")]
+        return ("Réponds par un appel d'outil. Prochaine étape : get_alerts puis " + " / ".join(names)) if names \
+            else "Réponds par un appel d'outil (voir la méthode)."
+
     def offered_tools(self) -> list[dict]:
         """Action masking: the CODE decides which proposal the model may write, and only once every debit is
         linked. A small model then never spends 15 s drafting a message that would be refused.
@@ -773,6 +801,10 @@ class AgentRun:
             if invalid_streak >= 2:
                 self.stop_reason = "le modèle est sorti du cadre deux fois (outil inconnu ou réponse invalide)"
                 return
+            if self.intent is not None and not self.period_ambiguous and not self.unlinked() \
+                    and self.facts().waiting_cabinet:
+                self.stop_reason = "seule la saisie du cabinet peut faire avancer le dossier"
+                return   # nothing to ask the client: complete_by_rules records « attente cabinet »
             self.before_model_call()
             res = safe_chat(self.masker, system=SYSTEM, messages=messages, tools=self.offered_tools(),
                             case_id=self.case.id, max_tokens=380)  # caps a stray text reply (~70 ms/token)
@@ -784,7 +816,7 @@ class AgentRun:
                 self.trace("reponse_sans_outil", {}, f"Le modèle a répondu sans appeler d'outil · modèle {res.latency_s:.1f} s",
                            rationale)
                 messages += [{"role": "assistant", "content": (res.text or "")[:800]},
-                             {"role": "user", "content": "Réponds par un appel d'outil (voir la méthode)."}]
+                             {"role": "user", "content": self._next_step_hint()}]
                 continue
             messages.append({"role": "assistant", "content": (res.text or "")[:500] or None,
                              "tool_calls": [{"id": tc.id, "name": tc.name, "arguments": tc.arguments}
@@ -820,9 +852,18 @@ class AgentRun:
             self.period_ambiguous = self.period is None
             self._period_checks()
         made = ""
+        facts = self.facts()
+        if propose and not self.proposal_ids and not self.period_ambiguous and facts.waiting_cabinet:
+            names = ", ".join(d.original_name for d in compose.pending_photos(self.db, self.case))
+            self.waiting_cabinet = names
+            self.trace("attente_cabinet", {"photos": names},
+                       f"Aucun message au client : photo reçue ({names}), saisie du cabinet attendue. "
+                       + "; ".join(f"débit du {it.date} « {it.label} » {format_tnd(it.debit)} TND à vérifier"
+                                   for it in facts.items if it.kind == "pending_photo"),
+                       "Le client a déjà envoyé sa pièce : on ne lui redemande rien")
+            return
         if propose and not self.proposal_ids:
             from app.dossiers.service import create_proposal
-            facts = self.facts()
             kind = (ProposalKind.CLARIFICATION if self.period_ambiguous else
                     ProposalKind.REMINDER if facts.has_problems else ProposalKind.SUMMARY)
             subject, body = self._template(kind, facts)
