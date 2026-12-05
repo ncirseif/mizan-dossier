@@ -123,8 +123,10 @@ def test_illegal_transitions_are_refused(db, seeded):
     case.status = S.DONE
     with pytest.raises(service.Conflict):
         service.mark_analyzing(db, seeded["users"]["expert"], case)  # done is closed
-    with pytest.raises(service.IllegalTransition):
-        service.set_status(db, case, S.RECEIVED, "test")
+    for new in (S.ANALYZING, S.WAITING_VALIDATION, S.WAITING_DOCUMENTS, S.MANUAL_REVIEW):
+        with pytest.raises(service.IllegalTransition):
+            service.set_status(db, case, new, "test")
+    service.set_status(db, case, S.RECEIVED, "test")                 # only a new piece reopens a closed case
 
 
 def test_no_decision_while_analyzing(db, seeded, fake_agent):

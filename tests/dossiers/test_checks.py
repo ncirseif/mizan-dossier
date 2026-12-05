@@ -1,11 +1,13 @@
 """Deterministic controls (owner: B). Each test = one claim made to the jury: plain code decides."""
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import select
 
 from app.core.models import BankLine, CheckResult, Document, DocStatus, LinkStatus
 from app.dossiers import checks
-from tests.dossiers.factory import A101, A102, A103_R, A103_V1, BANK, add_bank, add_invoice, invoice_fields, new_case
+from tests.dossiers.factory import (A101, A102, A103_R, A103_V1, BANK, add_bank, add_invoice, invoice_fields,
+                                    keep_version, new_case)
 
 
 def _codes(results):
@@ -157,18 +159,32 @@ def test_same_document_cannot_justify_two_debits(db, seeded):
 
 
 # ---- 3. Versions -------------------------------------------------------------------------------------
-def test_rectificative_supersedes_old_version(db, seeded):
+def test_rectificative_waits_for_the_accountant_then_supersedes(db, seeded):
+    """Cahier §2/§4: a rectificative is « soumis à décision »: both versions stay visible and active until the
+    expert confirms the retained one; then the other is SUPERSEDED (never deleted) and it stays so."""
     u, case = _setup(db, seeded)
     old = add_invoice(db, case, u, **A103_V1)
     new = add_invoice(db, case, u, **A103_R)
     changes = checks.resolve_versions(db, case)
     db.commit()
-    assert db.get(Document, old.id).status == DocStatus.SUPERSEDED
-    assert db.get(Document, new.id).status == DocStatus.ACTIVE and db.get(Document, new.id).replaces_id == old.id
-    assert any(c.get("document_id") == old.id for c in changes)
-    # idempotent
+    assert old.status == new.status == DocStatus.ACTIVE and new.replaces_id is None
+    assert any(c.get("flag") == "VERSION_TO_CONFIRM" and c["old_document_id"] == old.id for c in changes)
+    [p] = checks.pending_versions(db, case)
+    assert (p["old_document_id"], p["new_document_id"], p["kind"]) == (old.id, new.id, "rectificative")
+    assert old.status_reason.startswith(checks.VERSION_PENDING_PREFIX)
+    chk = db.execute(select(CheckResult).where(CheckResult.code == "VERSION_TO_CONFIRM")).scalar_one()
+    assert chk.expected and chk.observed and chk.document_id == new.id
+    checks.resolve_versions(db, case)                                     # idempotent: still waiting
+    assert old.status == DocStatus.ACTIVE and len(checks.pending_versions(db, case)) == 1
+
+    out = keep_version(db, case, new, "TTC corrigé vérifié")
+    assert out["superseded"] == [old.id]
+    db.refresh(old)
+    assert old.status == DocStatus.SUPERSEDED and "décision du cabinet" in old.status_reason
+    checks.resolve_versions(db, case)                                     # the decision survives re-analysis
     checks.resolve_versions(db, case)
-    assert db.get(Document, old.id).status == DocStatus.SUPERSEDED
+    assert old.status == DocStatus.SUPERSEDED and new.replaces_id == old.id and new.status == DocStatus.ACTIVE
+    assert checks.pending_versions(db, case) == []
 
 
 def test_rectificative_by_explicit_field(db, seeded):
@@ -176,17 +192,62 @@ def test_rectificative_by_explicit_field(db, seeded):
     old = add_invoice(db, case, u, **A103_V1)
     new = add_invoice(db, case, u, **dict(A103_R, invoice_number="C-900", rectifies_invoice="A 103"))
     checks.resolve_versions(db, case)
+    [p] = checks.pending_versions(db, case)
+    assert (p["old_document_id"], p["new_document_id"]) == (old.id, new.id)
+    keep_version(db, case, new)
+    checks.resolve_versions(db, case)
     assert old.status == DocStatus.SUPERSEDED and new.replaces_id == old.id
 
 
-def test_linking_superseded_version_uses_the_retained_one(db, seeded):
+def test_line_is_to_verify_until_the_version_is_confirmed(db, seeded):
     u, case = _setup(db, seeded)
     lines = add_bank(db, case, u, BANK)
     old = add_invoice(db, case, u, **A103_V1)
     new = add_invoice(db, case, u, **A103_R)
     checks.resolve_versions(db, case)
-    link = checks.check_link(db, case, lines[2].id, old.id)
+    for doc in (new, old):                                     # whichever version the agent proposes
+        link = checks.check_link(db, case, lines[2].id, doc.id)
+        assert link.status == LinkStatus.REVIEW and link.reason.startswith("À vérifier — rectificatif à confirmer")
+    # the agent declaring both as "ambiguous" is the same thing: a version decision, not a supplier choice
+    link = checks.check_link(db, case, lines[2].id, None, ambiguous_candidates=[old.id, new.id])
+    assert link.status == LinkStatus.REVIEW and "rectificatif à confirmer" in link.reason
+    alerts = checks.case_alerts(db, case)
+    assert {a["type"] for a in alerts if a.get("cabinet_decision")} == {"review", "version_to_confirm"}
+
+    keep_version(db, case, new)                                # new revision: the agent links again
+    checks.resolve_versions(db, case)
+    link = checks.check_link(db, case, lines[2].id, old.id)    # old copy -> redirected to the retained one
     assert link.document_id == new.id and link.status == LinkStatus.JUSTIFIED
+
+
+def test_compare_versions_field_by_field(db, seeded):
+    u, case = _setup(db, seeded)
+    old = add_invoice(db, case, u, **A103_V1)
+    new = add_invoice(db, case, u, **A103_R)
+    rows = {r["field"]: r for r in checks.compare_versions(db, case, old.id, new.id)}
+    assert [r for r in rows] == ["invoice_number", "invoice_date", "supplier_name", "total_ht", "vat_amount",
+                                 "total_ttc", "stamp_duty", "amount_payable"]
+    assert (rows["total_ttc"]["a"], rows["total_ttc"]["b"], rows["total_ttc"]["changed"]) ==         ("695,000", "595,000", True)
+    assert rows["total_ht"]["changed"] is False and rows["vat_amount"]["changed"] is False
+    assert rows["supplier_name"]["changed"] is False and rows["invoice_number"]["changed"] is True
+    assert rows["amount_payable"]["b"] == "596,000"
+    other = new_case(db, u)
+    with pytest.raises(ValueError):
+        checks.compare_versions(db, other, old.id, new.id)
+
+
+def test_same_number_divergent_versions_can_be_confirmed(db, seeded):
+    u, case = _setup(db, seeded)
+    a = add_invoice(db, case, u, **A102)
+    b = add_invoice(db, case, u, **dict(A102, total_ht="300,000", vat_amount="57,000", total_ttc="357,000",
+                                        amount_payable="358,000"))
+    checks.resolve_versions(db, case)
+    [p] = checks.pending_versions(db, case)
+    assert p["kind"] == "same_number" and {p["old_document_id"], p["new_document_id"]} == {a.id, b.id}
+    keep_version(db, case, a, "Le second exemplaire est un brouillon")
+    checks.resolve_versions(db, case)
+    assert b.status == DocStatus.SUPERSEDED and a.status == DocStatus.ACTIVE
+    assert checks.pending_versions(db, case) == []
 
 
 def test_photo_then_pdf_is_a_duplicate_counted_once(db, seeded):
@@ -257,6 +318,7 @@ def _final_scenario(db, seeded, with_duplicate_photo=True):
     if with_duplicate_photo:
         add_invoice(db, case, u, name="Photo_facture.jpg", mime="image/jpeg", **A102)
     a103r = add_invoice(db, case, u, **A103_R)
+    keep_version(db, case, a103r)                     # « l'expert confirme la version retenue »
     checks.classify_scope(db, case)
     checks.resolve_versions(db, case)
     # the agent proposes a candidate for each in-scope line; plain code decides

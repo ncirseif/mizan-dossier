@@ -124,6 +124,111 @@ def xlsx_path(exp: Export) -> Path:
     return settings.export_dir / f"{exp.stored_name}.xlsx"
 
 
+def _unsafe(s: str) -> str:
+    """Inverse of _safe for reading back: "'-12.000" -> "-12.000"."""
+    return s[1:] if s[:1] == "'" and (s[1:2] in _DANGEROUS or s[1:].lstrip()[:1] in _DANGEROUS) else s
+
+
+TOTAL_KEYS = {"total_ht": "total_ht", "tva": "total_vat", "total_ttc": "total_ttc", "timbre": "total_stamp",
+              "net_a_payer": "total_payable"}
+
+
+def verify_export(db: Session, case: Case, export_id: int) -> dict:
+    """F11 « réimporter l'export »: re-read the CSV file really written on disk (not a recomputation), with its
+    own schema, and compare it with the retained totals of the case (checks.totals). Also re-reads the XLSX twin.
+    -> {export_id, lines, expected_lines, totals: {...millimes, display}, expected: {...}, ok, problems: [str],
+        export_revision, case_revision}. ValueError if the export is not in this case."""
+    from app.core.money import AmountFormatError, format_tnd, parse_tnd
+    from app.dossiers.checks import totals as case_totals
+
+    exp = db.get(Export, export_id)
+    if exp is None or exp.case_id != case.id:
+        raise ValueError("export not in this case")
+    prop = db.get(Proposal, exp.proposal_id)
+    problems: list[str] = []
+    sums = {k: 0 for k in TOTAL_KEYS}
+    lines = 0
+    path = settings.export_dir / exp.stored_name
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        raw = None
+        problems.append("Fichier CSV introuvable sur le disque")
+    if raw is not None:
+        if not raw.startswith(b"\xef\xbb\xbf"):
+            problems.append("CSV sans BOM UTF-8 (Excel lirait mal les accents)")
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = None
+            problems.append("CSV illisible en UTF-8")
+        if text is not None:
+            rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=";"))
+            if not rows or rows[0] != COLUMNS:
+                problems.append("En-tête différent du schéma attendu (" + ";".join(COLUMNS[:3]) + "…)")
+            for n, row in enumerate(rows[1:], start=2):
+                if not any(row):
+                    continue
+                lines += 1
+                if len(row) != len(COLUMNS):
+                    problems.append(f"Ligne {n} : {len(row)} colonnes au lieu de {len(COLUMNS)}")
+                    continue
+                rec = dict(zip(COLUMNS, row))
+                for col, cell in rec.items():
+                    if cell[:1] in _DANGEROUS or cell.lstrip()[:1] in _DANGEROUS:
+                        problems.append(f"Ligne {n}, colonne {col} : formule non neutralisée")
+                vals = {}
+                for col in MONEY_COLUMNS:
+                    cell = _unsafe(rec[col])
+                    try:
+                        vals[col] = parse_tnd(cell) if cell else None
+                    except AmountFormatError:
+                        vals[col] = None
+                        problems.append(f"Ligne {n}, colonne {col} : montant illisible « {cell[:20]} »")
+                for col in TOTAL_KEYS:
+                    sums[col] += vals.get(col) or 0
+                if vals.get("net_a_payer") is not None and vals.get("debit_banque") is not None \
+                        and vals["net_a_payer"] != vals["debit_banque"]:
+                    problems.append(f"Ligne {n} : net à payer {format_tnd(vals['net_a_payer'])} ≠ débit "
+                                    f"{format_tnd(vals['debit_banque'])}")
+
+    expected = case_totals(db, case)
+    exp_lines = len(retained_links(db, case))
+    if prop is not None and prop.revision != case.revision:
+        problems.append(f"Le dossier a changé depuis l'export (révision {prop.revision} → {case.revision}) : "
+                        "comparé aux totaux actuels")
+    if raw is not None and lines != exp_lines:
+        problems.append(f"{lines} ligne(s) relue(s) au lieu de {exp_lines} rapprochement(s) retenu(s)")
+    for col, key in TOTAL_KEYS.items():
+        if raw is not None and sums[col] != getattr(expected, key):
+            problems.append(f"Total {col} relu {format_tnd(sums[col])} ≠ retenu {format_tnd(getattr(expected, key))}")
+
+    # the XLSX twin must say the same (bonus file: only checked when present)
+    xp = xlsx_path(exp)
+    if xp.exists():
+        try:
+            from openpyxl import load_workbook
+            ws = load_workbook(xp, read_only=True, data_only=True).active
+            data = [r for r in ws.iter_rows(min_row=2, values_only=True) if any(v not in (None, "") for v in r)]
+            body = [r for r in data if r[0] != "TOTAL"]
+            col = COLUMNS.index("net_a_payer")
+            # numeric cells come back as int/float from the XML text: via Decimal(str()) -> exact millimes
+            xl_total = sum(int((Decimal(str(r[col])) * 1000).to_integral_value()) for r in body
+                           if r[col] not in (None, ""))
+            if len(body) != lines or xl_total != sums["net_a_payer"]:
+                problems.append(f"Excel : {len(body)} ligne(s), net à payer {format_tnd(xl_total)} — différent du CSV")
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"Excel illisible ({type(e).__name__})")
+
+    got = {TOTAL_KEYS[c]: sums[c] for c in TOTAL_KEYS}
+    got["display"] = {k: format_tnd(v) for k, v in got.items()}
+    want = {k: getattr(expected, k) for k in TOTAL_KEYS.values()}
+    want["display"] = {k: format_tnd(v) for k, v in want.items()}
+    return {"export_id": exp.id, "lines": lines, "expected_lines": exp_lines, "totals": got, "expected": want,
+            "ok": not problems, "problems": problems,
+            "export_revision": prop.revision if prop is not None else None, "case_revision": case.revision}
+
+
 def build_export(db: Session, case: Case, proposal: Proposal) -> Export:
     stored = secrets.token_hex(16)
     (settings.export_dir / stored).write_text("﻿" + csv_text(db, case), encoding="utf-8", newline="")

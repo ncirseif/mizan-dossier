@@ -1,75 +1,128 @@
 # REQUESTS-B — changes B needs outside `app/dossiers/` and `tests/dossiers/`
 
 All v0 requests (mizan.js approve bug, recover at startup, CONTRACT.md) are merged in mizan-v1 — thanks.
-**Nothing new to change outside my folders in this zip.**
 
-## v1.6 → this zip (23:00)
-**Nothing to change outside my folders.** One note for D and one for the README below.
+## v1.7 → this zip (00:30)
+`python -m pytest -q` → **189 passed, 8 failed**. The 8 failures are in the C and D test folders. They fail
+**only because the rectificative rule changed as the mission asks**: the A-103 line is now « à vérifier » until
+the expert confirms the version. Bilel and Soussia adapt their tests (lists below). Every test in `tests/dossiers/` is green.
 
-### 1. Journal correction relaunches the analysis (defect seen at 21:30)
-`POST /api/cases/{id}/journal/{line_id}/correction` now does `service.mark_analyzing` +
-`background.add_task(service.run_analysis_job, …)` right after the correction (like `/analyze`), so the screen
-never falls to « 0 justifié sur 3 ». Answer: `{journal_line_id, replaces_id, amount, revision, status: "analyzing"}`.
-A closed (`done`) case is corrected but not reopened (status stays `done`).
-**For Soussia (D):** if your UI form calls `journal.correct_journal_line` directly, do the same 2 lines after it.
+### For Saif (A)
+1. **New table, nothing to do:** `b_version_decisions` lives in `app/dossiers/models.py`. `init_db()` already imports this
+   module, and `create_all` adds the table to an existing SQLite file.
+2. **`docs/CONTRACT.md` (please add):**
+   - `checks.pending_versions`, `checks.compare_versions` and `service.confirm_version`
+   - `service.relaunch_analysis`, `service.last_rejection` and `service.export_allowed`
+   - `export.verify_export`
+   - the 3 routes listed below
+   - new state transition: `done → received` (a new piece reopens a closed case)
+3. **Merge order:** the 8 C/D tests turn green when Bilel's and Soussia's 00:30 zips arrive. If one zip is late,
+   these 8 failures are expected and do not come from my code.
+   - C: `tests/agent/test_agent_defects_2130.py::test_subject_is_built_by_the_code_from_kind_and_period` · `::test_summary_totals_appear_once` · `tests/agent/test_agent_journal.py::test_three_of_three_but_journal_gap_asks_only_for_the_journal_then_summary` · `::test_duplicated_journal_line_is_reported` · `::test_without_b_journal_module_the_agent_still_works` · `tests/agent/test_agent_scenario.py::test_scenario_reminder_then_summary` · `::test_photo_waiting_for_the_cabinet_asks_nothing_of_the_client`
+   - D: `tests/ui/test_pages.py::test_version_diff_and_stale_proposal`
 
-### 2. F10 — queue order + readable priority reason
-`checks.prioritize(summaries, today=None, client_replied=None)` (optional params only):
-- order: open cases by **due date** (overdue first), then **oldest**; closed (`done`) cases last.
-  ⚠ This replaces "waiting_validation first" (TASK-B) — the status is still in the reason.
-- no due date → sorted with a default deadline = **28th of the month after the period** (monthly declaration);
-  `CaseSummary.due_date` stays `None` (never invented), the reason says « — par défaut : déclaration du 28 ».
-  `checks.default_due(period)`. No model change needed.
-- `priority_reason`, e.g. « échéance le 10/12 (dans 5 j) · 2 écarts à traiter · 1 pièce manquante ·
-  réponse client reçue · attend votre validation · reçu le 05/12 18:31 ». « écarts » = bank conflicts + journal gaps;
-  « réponse client reçue » = the client uploaded after the last message sent to them.
-- `CaseSummary.created_at` / `updated_at` are now always UTC-aware (SQLite gave them back naive after a restart).
+### Rules that changed (everyone)
+- **Rectificative = the cabinet decides.** A-103 v1 and A-103-R both stay `active` and visible. The line paid by them is
+  `review`, and its reason starts with « À vérifier — rectificatif à confirmer : « A-103 » (document x) ou « A-103-R »
+  (document y) : l'expert confirme la version retenue ». It is not counted in the totals until the expert confirms.
+  The same applies to two documents with the same number and different amounts (`kind: "same_number"`).
+  **A strict duplicate stays automatic** (photo then PDF, or the same file twice → `duplicate`, counted once).
+- After `confirm_version`, the other version becomes `superseded` (never deleted) with
+  `status_reason` « Écartée par décision du cabinet : version retenue … — <motif> ». The decision is stored and
+  re-applied at every analysis.
+- **Rejection → automatic re-analysis.** `POST /api/cases/{id}/proposals/{p}/decision` with `reject` sends nothing,
+  moves the case to `manual_review`, then relaunches the analysis right away. The answer has `case_status: "analyzing"`.
+- **A new piece after a closed case (`done`) reopens it** (`received`, reason « Nouvelle pièce après clôture :
+  dossier rouvert »). The approved summary stays approved and stays in the client inbox. **No export is allowed**
+  (409 « Export bloqué : … ») until a new summary is approved at the current revision. A correction of a field, of the journal or
+  of a version on a `done` case also reopens it.
 
-### 3. README « recette » table — exact test names (all green, `python -m pytest -q`)
+### For Bilel (C) — exact signatures
+```python
+from app.dossiers import checks, service
+
+checks.pending_versions(db, case) -> list[dict]
+#   [{old_document_id, new_document_id, old_name, new_name, old_number, new_number,
+#     kind: "rectificative" | "same_number", message}]   — pure read; [] when nothing waits
+checks.case_alerts(db, case)  # each alert now has "cabinet_decision": bool
+#   True  -> the CABINET decides (version to confirm): ask the client NOTHING for it, no summary while it waits.
+#   new alert type "version_to_confirm" (code VERSION_TO_CONFIRM, document_id = the rectificative).
+#   The bank-line alert of that line is type "review" with cabinet_decision True.
+service.last_rejection(db, case) -> dict | None
+#   {proposal_id, kind, reason, revision, decided_at} when the LAST decision on the case is a rejection, else None.
+#   reason = the accountant's own text: context for the wording, never a fact (cannot remove a gap / add an amount).
+```
+- `checks.resolve_versions(db, case)` keeps the same signature. It returns flags
+  `{"document_id": <A-103-R>, "flag": "VERSION_TO_CONFIRM", "old_document_id": <A-103>, "message": …}` →
+  trace « rectificatif A-103-R reçu : confirmation de la version par le cabinet attendue ».
+- `check_link(..., ambiguous_candidates=[A-103, A-103-R])`: two versions of the same invoice are not treated as ambiguous.
+  The result is the same `review` « rectificatif à confirmer ».
+- After `confirm_version` I relaunch the analysis myself, so your next run sees A-103 `superseded` and gives 3/3.
+- **Your tests**: after uploading A-103-R, call
+  `service.confirm_version(db, expert, case, a103r.id, "Rectificatif vérifié")` (or my route) before expecting 3/3.
+  Before that, expect `review` on « VIR CAP SERVICES » and no summary.
+
+### For Soussia (D) — exact signatures and routes
+```python
+checks.pending_versions(db, case) -> list[dict]      # see above; [] = nothing to show
+checks.compare_versions(db, case, doc_a_id, doc_b_id) -> list[dict]
+#   [{field, label, a, b, changed}] in this order: invoice_number « n° de facture », invoice_date « date »,
+#   supplier_name « fournisseur », total_ht « total HT », vat_amount « TVA », total_ttc « total TTC »,
+#   stamp_duty « timbre », amount_payable « net à payer ». Money already formatted « 695,000 »; None = unreadable.
+#   ValueError if a document is not an invoice of this case.
+service.confirm_version(db, user, case, keep_doc_id, reason) -> {keep_document_id, superseded: [ids], revision, status}
+#   HTTPException 403 not accountant · 404 doc not in case · 400 empty reason · 409 analysing / nothing to confirm
+service.relaunch_analysis(db, user, case, background) -> str   # status; does nothing on done/analyzing
+service.export_allowed(db, case) -> (bool, reason | None)      # disable « Préparer l'export » + show the reason
+export.verify_export(db, case, export_id) -> {export_id, lines, expected_lines, totals:{total_ht, total_vat,
+#   total_ttc, total_stamp, total_payable, display:{…}}, expected:{same}, ok, problems:[str],
+#   export_revision, case_revision}            — ValueError if the export is not in this case
+```
+JSON routes (accountant only, `load_case_for`):
+- `GET  /api/cases/{id}/versions` → `[pending_versions item + "fields": compare_versions(old, new)]`
+- `POST /api/cases/{id}/documents/{doc}/confirm-version` (form `reason`, CSRF) →
+  `{keep_document_id, superseded, revision, status: "analyzing"}`
+- `GET  /api/cases/{id}/exports/{e}/verify` → `verify_export` output (+ audit `export.verified`)
+
+**What your UI routes need to change:**
+1. `cabinet_decide`, on `action == "reject"`: after `service.decide(...)`, call `_restart_analysis(request, db, user,
+   case, background)` (add `background: BackgroundTasks`). Show « Refusée — aucun envoi au client. Nouvelle proposition
+   en préparation ».
+2. Version confirmation: `service.confirm_version(db, user, case, doc_id, reason)` then `_restart_analysis(...)`.
+   Detect pending pairs with `checks.pending_versions`. The other version: `status == "superseded"` and
+   `status_reason` starts with « Écartée par décision du cabinet ».
+3. `cabinet_decide`: a 409 whose detail starts with « Export bloqué » is not a stale proposal. Show `e.detail`.
+4. Client page: the upload form can stay open on a `done` case (a new piece reopens it).
+5. Verify button: `export.verify_export(db, case, e.id)`. Show « {lines} lignes relues · total payé
+   {totals.display.total_payable} TND ✓ » or the `problems` list.
+6. **Your test** `test_version_diff_and_stale_proposal`: confirm A-103-R first (`service.confirm_version`), then the
+   « Nouvelle version » / « Écart résolu » view applies as before.
+
+### README « recette » table — exact test names (all green)
 | # | Proof | Tests |
 |---|---|---|
-| 1 | Double click / two sessions approve at once → one message | `tests/dossiers/test_workflow.py::test_two_parallel_approvals_give_exactly_one_message` (2 threads) · `tests/dossiers/test_flow.py::test_approve_twice_gives_one_message` (HTTP: 200 then 409) |
+| 1 | Double click / two sessions approve at once → one message | `tests/dossiers/test_workflow.py::test_two_parallel_approvals_give_exactly_one_message` · `tests/dossiers/test_flow.py::test_approve_twice_gives_one_message` |
 | 2 | Stale decision (new document between display and click) → 409, no message | `tests/dossiers/test_flow.py::test_new_document_makes_proposal_stale` |
-| 3 | Reject → nothing in the client inbox, back to review | `tests/dossiers/test_flow.py::test_reject_has_no_effect` · `tests/dossiers/test_workflow.py::test_reject_goes_to_manual_review` |
-| 4 | Photo/PDF duplicate → paid total counted once | `tests/dossiers/test_checks.py::test_photo_then_pdf_is_a_duplicate_counted_once` · `tests/dossiers/test_checks.py::test_acceptance_totals_2026_tnd` (2 026,000 with the photo present) |
-| 5 | F8 restart: new connection on the same SQLite file → same statuses, decisions, proofs, totals | `tests/dossiers/test_recette.py::test_f8_restart_same_sqlite_file_gives_identical_case` (whole CaseView identical) · `tests/dossiers/test_workflow.py::test_full_lifecycle_and_restart` |
-| 6 | Export only after approval; CSV re-import 3 lines 2 026,000; XLSX `=` `+` `-` `@` neutralized | `tests/dossiers/test_export.py::test_no_export_before_approval_nor_after_rejection` · `::test_csv_is_reimportable_utf8_with_3_lines_and_totals` · `::test_download_accountant_only_csv_and_xlsx` (downloaded CSV re-imported) · `::test_xlsx_neutralizes_every_formula_prefix` · `::test_formula_injection_is_neutralized_in_csv_and_xlsx` |
-| 7 | Audit: journal / correction / decision events have actor + time + inputs, no raw sensitive text | `tests/dossiers/test_recette.py::test_audit_events_have_actor_time_inputs_and_no_raw_text` |
-| + | Journal correction → automatic re-analysis → 3/3, journal_open 0, original visible | `tests/dossiers/test_journal.py::test_api_correction_relaunches_analysis_3_of_3_and_closes_the_gap` |
-| + | F10: Sami / Leila independent, Leila gets 404 on Sami's case | `tests/dossiers/test_workflow.py::test_two_clients_cases_are_independent` · `::test_priority_due_date_then_age_closed_last` · `::test_priority_reason_reads_in_5_seconds` |
+| 3 | Reject → client inbox empty, analysis relaunched, new proposal, approve twice → 1 message (§10) | `tests/dossiers/test_flow.py::test_reject_then_new_proposal_then_one_message` · `::test_reject_has_no_effect` · `tests/dossiers/test_workflow.py::test_reject_goes_to_manual_review` |
+| 4 | Photo/PDF duplicate → counted once, automatic | `tests/dossiers/test_checks.py::test_photo_then_pdf_is_a_duplicate_counted_once` · `tests/dossiers/test_versions.py::test_strict_duplicate_stays_automatic` · `tests/dossiers/test_checks.py::test_acceptance_totals_2026_tnd` |
+| 5 | F8 restart: same statuses, decisions, proofs, totals | `tests/dossiers/test_recette.py::test_f8_restart_same_sqlite_file_gives_identical_case` · `tests/dossiers/test_workflow.py::test_full_lifecycle_and_restart` |
+| 6 | Export only after approval; CSV re-import 3 lines 2 026,000; XLSX formulas neutralized | `tests/dossiers/test_export.py::test_no_export_before_approval_nor_after_rejection` · `::test_csv_is_reimportable_utf8_with_3_lines_and_totals` · `::test_download_accountant_only_csv_and_xlsx` · `::test_xlsx_neutralizes_every_formula_prefix` |
+| 7 | Audit: actor + time + inputs, no raw sensitive text | `tests/dossiers/test_recette.py::test_audit_events_have_actor_time_inputs_and_no_raw_text` |
+| 8 | **Rectificative submitted to the expert** → 2/3 + 1 « à vérifier » → confirmation → 3/3 + journal still open; client 403, other case 404, twice 409 | `tests/dossiers/test_versions.py::test_rectificative_is_to_verify_then_confirmed_3_of_3_journal_still_open` · `::test_confirm_version_guards` · `tests/dossiers/test_checks.py::test_rectificative_waits_for_the_accountant_then_supersedes` · `::test_compare_versions_field_by_field` |
+| 9 | **Verify the export** (re-read the real CSV + XLSX, compare totals; tampered file detected) | `tests/dossiers/test_export.py::test_verify_export_rereads_the_generated_csv_3_lines_2026` · `::test_verify_export_detects_a_tampered_file` · `::test_verify_export_route_accountant_only` |
+| 10 | **New piece after the approved summary** → summary stays, case reopened, export blocked until a new summary | `tests/dossiers/test_recette.py::test_new_piece_after_approved_summary_reopens_case_and_blocks_export` |
+| 11 | **Duplicated Excel line** (`demo/tests/journal_ligne_dupliquee.xlsx`) → `duplicate`, counted once | `tests/dossiers/test_journal.py::test_duplicated_line_is_counted_once_and_flagged` |
+| 12 | **Unpaid invoice in the journal** (no debit) → `no_debit` informative, no reminder for it | `tests/dossiers/test_recette.py::test_unpaid_invoice_in_journal_is_informative_and_asks_nothing` · `tests/dossiers/test_journal.py::test_entry_without_debit_is_informative_not_open` |
+| + | Journal correction → automatic re-analysis → 3/3, journal_open 0 | `tests/dossiers/test_journal.py::test_api_correction_relaunches_analysis_3_of_3_and_closes_the_gap` |
+| + | F10: Sami / Leila independent; queue by due date then age | `tests/dossiers/test_workflow.py::test_two_clients_cases_are_independent` · `::test_priority_due_date_then_age_closed_last` · `::test_priority_reason_reads_in_5_seconds` |
 
-## For C (agent) — information, nothing to change on my side
-Recommended order after extraction, at the same `revision`:
-1. `checks.classify_scope(db, case)` → bank fee lines out of scope (don't link them);
-2. `checks.resolve_versions(db, case)` → old A-103 SUPERSEDED, photo = DUPLICATE of the PDF;
-3. for each `BankLine.in_scope` line: `checks.find_candidates(...)` to help pick, then
-   `checks.check_link(db, case, line_id, doc_id_or_None, reason)` — the status is decided by plain code
-   (justified / conflict / missing / review). Linking a superseded/duplicate copy is redirected to the retained one;
-4. `checks.case_alerts(db, case)` → the open problems to put in ONE reminder; `checks.totals(db, case)`.
-`case_alerts` also returns `wrong_period` (invoice outside the period, kept) and `review` (possible duplicate) items.
-Field `rectifies_invoice` (e.g. "A-103") is used when present; otherwise "A-103-R" next to "A-103", same supplier.
+## Earlier (v1.6, still valid)
+- Journal correction route relaunches the analysis (`service.relaunch_analysis` now, same behaviour).
+- F10: `checks.prioritize(summaries, today=None, client_replied=None)`: open cases by due date (default 28th of the
+  month after the period), then oldest; `done` last; readable `priority_reason`.
 
-**Wiring sketch for `app/agent/` (C owns it; the model chooses, my code decides).** Expose them as tools; each
-tool call → one `AgentStep` (tool, input ids, short output summary):
-```python
-from app.dossiers import checks
-TOOLS = {
-  "classify_scope":  lambda db, case, a: checks.classify_scope(db, case),           # -> [{bank_line_id, reason}]
-  "resolve_versions":lambda db, case, a: checks.resolve_versions(db, case),         # -> [{document_id, status|flag}]
-  "find_candidates": lambda db, case, a: checks.find_candidates(db, case, a["bank_line_id"]),
-  "link":            lambda db, case, a: checks.check_link(db, case, a["bank_line_id"],
-                                                           a.get("document_id"), a.get("reason", "")),
-  "case_alerts":     lambda db, case, a: checks.case_alerts(db, case),              # -> what goes in ONE reminder
-}
-```
-The model only sends ids (`bank_line_id`, `document_id`) — never amounts or a status: `check_link` computes the
-status. Then `service.create_proposal(db, case, kind, subject, body, revision=revision)` once.
-**Return `AnalysisOutcome(llm_used=True)` only when the model really answered**; `False` for the stub / fallback
-→ the UI shows « IA indisponible » (B reads it from the `analysis.finished` event).
-Want me to pair on it? Send me `app/agent/service.py` and I review the calls (I don't edit your folder).
-
-## For D (UI) — suggestions
-- Export: add an « Excel » link next to the CSV one: same URL + `?format=xlsx`.
-- Bank lines: show `scope_reason` when `in_scope` is false (e.g. « Frais / commissions bancaires »).
-- Documents: show `status_reason` for `superseded` / `duplicate` (e.g. « Remplacée par la facture rectificative A-103-R »).
-- Proposals: a 409 « Analyse en cours : attendez la fin de l'analyse avant de décider » can now happen.
+## For D (UI) — earlier suggestions
+- Export: « Excel » link = same URL + `?format=xlsx` (done in v1.7 ✓).
+- Bank lines: show `scope_reason` when `in_scope` is false.
+- Documents: show `status_reason` for `superseded` / `duplicate`.
+- Proposals: a 409 « Analyse en cours : attendez la fin de l'analyse avant de décider » can happen.

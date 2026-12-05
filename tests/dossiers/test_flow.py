@@ -1,9 +1,11 @@
 """Approval flow proofs (owner: B — baseline by A). The stub agent creates one pending proposal."""
 from __future__ import annotations
 
+import json
+
 from sqlalchemy import func, select
 
-from app.core.models import Message
+from app.core.models import Case, Event, Message
 from app.dossiers import service
 from tests.conftest import login
 from tests.core.test_security import PDF
@@ -59,10 +61,49 @@ def test_reject_has_no_effect(seeded, make_client, db):
     r = expert.post(f"/api/cases/{case_id}/proposals/{p['id']}/decision",
                     json={"action": "reject", "seen_content_hash": p["content_hash"], "reason": "Ton trop sec"},
                     headers={"X-CSRF-Token": ce})
-    assert r.status_code == 200
+    assert r.status_code == 200 and r.json()["status"] == "rejected"
+    assert r.json()["case_status"] == "analyzing"                       # back to review: analysis relaunched
     assert db.execute(select(func.count(Message.id))).scalar_one() == 0
     assert sami.get("/api/inbox").json() == []                          # nothing reaches the client
-    assert expert.get(f"/api/cases/{case_id}").json()["case"]["status"] == "manual_review"   # back to review
+    ev = db.execute(select(Event).where(Event.case_id == case_id, Event.action == "case.status")
+                    .order_by(Event.seq)).scalars().all()
+    moves = [json.loads(e.inputs_json)["to"] for e in ev]
+    assert moves[-3:-1] == ["manual_review", "analyzing"]              # rejected -> manual review -> analysing
+
+
+def test_reject_then_new_proposal_then_one_message(seeded, make_client, db):
+    """Recette §10: refuse a reminder -> client inbox empty; the analysis restarts by itself and a NEW proposal
+    appears at the current revision (the agent can read the refusal reason); approving it twice -> 1 message."""
+    sami, expert = make_client(), make_client()
+    cs, ce = login(sami, "sami"), login(expert, "expert")
+    case_id = _case_with_pending_proposal(sami, cs)
+    old = next(p for p in expert.get(f"/api/cases/{case_id}").json()["proposals"] if p["status"] == "pending")
+    r = expert.post(f"/api/cases/{case_id}/proposals/{old['id']}/decision",
+                    json={"action": "reject", "seen_content_hash": old["content_hash"], "reason": "Trop long"},
+                    headers={"X-CSRF-Token": ce})
+    assert r.status_code == 200
+    assert sami.get("/api/inbox").json() == []
+
+    v = expert.get(f"/api/cases/{case_id}").json()                      # TestClient ran the background analysis
+    assert v["case"]["status"] == "waiting_validation"
+    by_status = {}
+    for p in v["proposals"]:
+        by_status.setdefault(p["status"], []).append(p)
+    assert [p["id"] for p in by_status["rejected"]] == [old["id"]]
+    [new] = by_status["pending"]
+    assert new["id"] != old["id"] and new["revision"] == v["case"]["revision"]
+    case = db.get(Case, case_id)
+    db.refresh(case)
+    rej = service.last_rejection(db, case)
+    assert rej["proposal_id"] == old["id"] and rej["reason"] == "Trop long" and rej["kind"] == old["kind"]
+
+    body = {"action": "approve", "seen_content_hash": new["content_hash"]}
+    r1 = expert.post(f"/api/cases/{case_id}/proposals/{new['id']}/decision", json=body, headers={"X-CSRF-Token": ce})
+    r2 = expert.post(f"/api/cases/{case_id}/proposals/{new['id']}/decision", json=body, headers={"X-CSRF-Token": ce})
+    assert r1.status_code == 200 and r2.status_code == 409
+    assert db.execute(select(func.count(Message.id)).where(Message.case_id == case_id)).scalar_one() == 1
+    assert len(sami.get("/api/inbox").json()) == 1
+    assert service.last_rejection(db, case) is None                     # the last word is now an approval
 
 
 def test_new_document_makes_proposal_stale(seeded, make_client, db):

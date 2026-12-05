@@ -11,7 +11,8 @@ from app.core.models import CheckResult, Event, JournalLine, Proposal, ProposalK
 from app.core.money import parse_tnd
 from app.dossiers import checks, journal, service
 from tests.conftest import login
-from tests.dossiers.factory import A101, A102, A103_R, A103_V1, BANK, add_bank, add_doc, add_invoice, new_case
+from tests.dossiers.factory import (A101, A102, A103_R, A103_V1, BANK, add_bank, add_doc, add_invoice, keep_version,
+                                    new_case)
 
 DEMO = Path(__file__).resolve().parents[2] / "demo"
 
@@ -42,6 +43,7 @@ def _justified_case(db, seeded):
     add_invoice(db, case, sami, **A103_V1)
     a102 = add_invoice(db, case, sami, **A102)
     a103r = add_invoice(db, case, sami, **A103_R)
+    keep_version(db, case, a103r)                      # the expert confirmed the retained version
     checks.classify_scope(db, case)
     checks.resolve_versions(db, case)
     for line, doc in zip(lines[:3], (a101, a102, a103r)):

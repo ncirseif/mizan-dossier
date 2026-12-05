@@ -305,8 +305,9 @@ def correct_journal_line(db: Session, user: User, case: Case, line_id: int, amou
     old.active = False
     db.add(new)
     db.flush()
-    if case.status != CaseStatus.DONE:
-        set_status(db, case, CaseStatus.RECEIVED, actor_of(user))
+    # new content: a closed case is reopened too (its approved summary stays; the export waits for a new one)
+    set_status(db, case, CaseStatus.RECEIVED, actor_of(user),
+               "Journal corrigé après clôture : dossier rouvert" if case.status == CaseStatus.DONE else None)
     log_event(db, actor=actor_of(user), action="journal.corrected", case_id=case.id,
               inputs={"journal_line_id": line_id, "new_line_id": new.id, "old_millimes": old.amount_millimes,
                       "new_millimes": amount, "revision": case.revision}, result=reason.strip()[:200])

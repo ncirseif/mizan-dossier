@@ -11,7 +11,8 @@ from app.core.models import ProposalKind
 from app.core.money import parse_tnd
 from app.dossiers import checks, export, service
 from tests.conftest import login
-from tests.dossiers.factory import A101, A102, A103_R, A103_V1, BANK, add_bank, add_invoice, new_case
+from tests.dossiers.factory import (A101, A102, A103_R, A103_V1, BANK, add_bank, add_invoice, keep_version,
+                                    new_case)
 
 
 def _approved_export(db, seeded, a101_overrides=None):
@@ -23,6 +24,7 @@ def _approved_export(db, seeded, a101_overrides=None):
     a102 = add_invoice(db, case, sami, **A102)
     add_invoice(db, case, sami, name="Photo.jpg", mime="image/jpeg", **A102)
     a103r = add_invoice(db, case, sami, **A103_R)
+    keep_version(db, case, a103r)                      # the expert confirmed the retained version
     checks.classify_scope(db, case)
     checks.resolve_versions(db, case)
     for line, doc in zip(lines[:3], (a101, a102, a103r)):
@@ -135,3 +137,46 @@ def test_xlsx_neutralizes_every_formula_prefix(db, seeded):
         supplier_col = [c.value for c in ws[1]].index("fournisseur") + 1
         cell = ws.cell(row=2, column=supplier_col)
         assert cell.data_type == "s" and cell.value == evil              # plain text cell, shown as typed
+
+
+# ---- F11 « vérifier l'export » : the file really written is re-read and compared ------------------------------
+BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"
+
+
+def test_verify_export_rereads_the_generated_csv_3_lines_2026(db, seeded):
+    case, exp = _approved_export(db, seeded)
+    out = export.verify_export(db, case, exp.id)
+    assert out["ok"] is True and out["problems"] == []
+    assert out["lines"] == out["expected_lines"] == 3
+    assert out["totals"]["total_payable"] == out["expected"]["total_payable"] == 2_026_000
+    assert (out["totals"]["total_ht"], out["totals"]["total_vat"], out["totals"]["total_stamp"]) == \
+        (1_700_000, 323_000, 3_000)
+
+
+def test_verify_export_detects_a_tampered_file(db, seeded):
+    case, exp = _approved_export(db, seeded)
+    path = settings.export_dir / exp.stored_name
+    text = path.read_text(encoding="utf-8-sig")
+    path.write_text(BOM + text.replace("1191.000", "1291.000", 1), encoding="utf-8", newline="")
+    out = export.verify_export(db, case, exp.id)
+    assert out["ok"] is False and out["totals"]["total_payable"] == 2_126_000
+    assert any("net_a_payer" in p for p in out["problems"])
+    assert any("Excel" in p for p in out["problems"])                 # the XLSX twin no longer agrees
+    lines = text.splitlines()
+    path.write_text(BOM + "\r\n".join(lines[:-1]) + "\r\n", encoding="utf-8", newline="")   # a line lost
+    out = export.verify_export(db, case, exp.id)
+    assert out["ok"] is False and out["lines"] == 2 and any("2 ligne(s) relue(s)" in p for p in out["problems"])
+
+
+def test_verify_export_route_accountant_only(db, seeded, make_client):
+    from app.core.models import Event
+    case, exp = _approved_export(db, seeded)
+    expert, sami = make_client(), make_client()
+    login(expert, "expert")
+    login(sami, "sami")
+    url = f"/api/cases/{case.id}/exports/{exp.id}/verify"
+    r = expert.get(url)
+    assert r.status_code == 200 and r.json()["ok"] is True and r.json()["lines"] == 3
+    assert sami.get(url).status_code in (403, 404)
+    assert expert.get(f"/api/cases/{case.id}/exports/999999/verify").status_code == 404
+    assert db.query(Event).filter(Event.action == "export.verified").count() == 1

@@ -15,7 +15,7 @@ from app.core.db import get_db
 from app.core.models import CaseStatus, Document, Event, Export, Role, User
 from app.core.security import actor_of, csrf_protect, current_user, load_case_for, require_accountant
 from app.core.storage import UploadRejected, read_stored
-from app.dossiers import journal, service
+from app.dossiers import checks, journal, service
 
 router = APIRouter(prefix="/api")
 
@@ -84,10 +84,15 @@ def preview(case_id: int, doc_id: int, user: User = Depends(current_user), db: S
 
 @router.post("/cases/{case_id}/proposals/{proposal_id}/decision", response_model=DecisionOut,
              dependencies=[Depends(csrf_protect)])
-def decision(case_id: int, proposal_id: int, data: DecisionIn, user: User = Depends(require_accountant),
-             db: Session = Depends(get_db)):
+def decision(case_id: int, proposal_id: int, data: DecisionIn, background: BackgroundTasks,
+             user: User = Depends(require_accountant), db: Session = Depends(get_db)):
+    """A rejection sends nothing (client inbox unchanged) and relaunches the analysis right away, so a new proposal
+    appears; the agent reads the reason with service.last_rejection()."""
     case = load_case_for(user, case_id, db)
-    return service.decide(db, user, case, proposal_id, data)
+    out = service.decide(db, user, case, proposal_id, data)
+    if data.action == "reject":
+        out.case_status = service.relaunch_analysis(db, user, case, background)
+    return out
 
 
 @router.post("/cases/{case_id}/fields/{field_id}", dependencies=[Depends(csrf_protect)])
@@ -103,16 +108,34 @@ def correct_journal_line(case_id: int, line_id: int, background: BackgroundTasks
                          reason: str = Form(...), user: User = Depends(require_accountant),
                          db: Session = Depends(get_db)):
     """The correction makes a new revision (links are per revision): relaunch the analysis right away, like
-    /analyze, so the screen never falls to « 0 justifié » after a correction. A closed case is not reopened."""
+    /analyze, so the screen never falls to « 0 justifié » after a correction (a closed case is reopened)."""
     case = load_case_for(user, case_id, db)
     ln = journal.correct_journal_line(db, user, case, line_id, amount, reason)
-    status = case.status
-    if case.status != CaseStatus.DONE:
-        rev = service.mark_analyzing(db, user, case)
-        background.add_task(service.run_analysis_job, case.id, rev)
-        status = CaseStatus.ANALYZING
+    status = service.relaunch_analysis(db, user, case, background)
     return {"journal_line_id": ln.id, "replaces_id": ln.replaces_id, "amount": ln.raw_amount,
             "revision": case.revision, "status": status}
+
+
+@router.get("/cases/{case_id}/versions")
+def versions(case_id: int, user: User = Depends(require_accountant), db: Session = Depends(get_db)):
+    """Version pairs waiting for « l'expert confirme la version retenue », each with its field-by-field comparison
+    (a = old version, b = new one)."""
+    case = load_case_for(user, case_id, db)
+    out = []
+    for p in checks.pending_versions(db, case):
+        out.append(dict(p, fields=checks.compare_versions(db, case, p["old_document_id"], p["new_document_id"])))
+    return out
+
+
+@router.post("/cases/{case_id}/documents/{doc_id}/confirm-version", dependencies=[Depends(csrf_protect)])
+def confirm_version(case_id: int, doc_id: int, background: BackgroundTasks, reason: str = Form(...),
+                    user: User = Depends(require_accountant), db: Session = Depends(get_db)):
+    """Keep this document as the retained version; the other version(s) -> superseded (still viewable).
+    New revision, audit version.confirmed, analysis relaunched right away."""
+    case = load_case_for(user, case_id, db)
+    out = service.confirm_version(db, user, case, doc_id, reason)
+    out["status"] = service.relaunch_analysis(db, user, case, background)
+    return out
 
 
 @router.get("/cases/{case_id}/messages")
@@ -145,6 +168,24 @@ def download_export(case_id: int, export_id: int, format: str = "csv", user: Use
               inputs={"export_id": exp.id, "format": format})
     db.commit()
     return FileResponse(path, media_type=media, filename=name)
+
+
+@router.get("/cases/{case_id}/exports/{export_id}/verify")
+def verify_export(case_id: int, export_id: int, user: User = Depends(require_accountant),
+                  db: Session = Depends(get_db)):
+    """F11: re-read the generated CSV (and its XLSX twin) and compare with the retained totals."""
+    from app.dossiers.export import verify_export as verify
+
+    case = load_case_for(user, case_id, db)
+    try:
+        out = verify(db, case, export_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail="Export introuvable") from e
+    log_event(db, actor=actor_of(user), action="export.verified", case_id=case.id,
+              inputs={"export_id": export_id, "ok": out["ok"], "lines": out["lines"],
+                      "problems": len(out["problems"])})
+    db.commit()
+    return out
 
 
 @router.get("/cases/{case_id}/audit")

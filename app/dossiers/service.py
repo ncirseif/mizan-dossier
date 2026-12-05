@@ -85,7 +85,9 @@ ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     S.WAITING_VALIDATION: {S.WAITING_DOCUMENTS, S.DONE, S.MANUAL_REVIEW, S.RECEIVED, S.ANALYZING},
     S.WAITING_DOCUMENTS: {S.RECEIVED, S.ANALYZING, S.WAITING_VALIDATION, S.MANUAL_REVIEW, S.DONE},
     S.MANUAL_REVIEW: {S.ANALYZING, S.RECEIVED, S.WAITING_VALIDATION, S.WAITING_DOCUMENTS, S.DONE},
-    S.DONE: set(),  # closed: nothing leaves "done" (an export approval keeps it "done")
+    # closed; only a NEW document reopens it (recette: piece after the approved summary -> back to analysis;
+    # the approved summary stays, the export waits for a new approved summary). An export approval keeps "done".
+    S.DONE: {S.RECEIVED},
 }
 ANALYSIS_STALE_AFTER = timedelta(minutes=10)
 
@@ -168,9 +170,10 @@ def bump_revision(db: Session, case: Case, actor: str, why: str) -> None:
 
 
 def add_document(db: Session, user: User, case: Case, filename: str, data: bytes) -> Document:
-    """Validate + store a file, attach it to the case, bump the revision. Raises UploadRejected."""
-    if case.status == CaseStatus.DONE:
-        raise HTTPException(status_code=409, detail="Dossier clôturé")
+    """Validate + store a file, attach it to the case, bump the revision. Raises UploadRejected.
+    A closed (done) case is reopened: back to « received », the approved summary stays approved, but an export
+    needs a new approved summary (export_allowed)."""
+    reopened = case.status == CaseStatus.DONE
     stored = save_upload(data, filename)  # may raise UploadRejected
     safe_name = filename.replace("\\", "/").split("/")[-1][:200] or "fichier"
     doc = Document(case_id=case.id, family=guess_family(stored.mime, safe_name), original_name=safe_name,
@@ -189,7 +192,8 @@ def add_document(db: Session, user: User, case: Case, filename: str, data: bytes
     db.add(doc)
     db.flush()
     bump_revision(db, case, actor_of(user), f"document {doc.id} ajouté")
-    set_status(db, case, CaseStatus.RECEIVED, actor_of(user))
+    set_status(db, case, CaseStatus.RECEIVED, actor_of(user),
+               "Nouvelle pièce après clôture : dossier rouvert" if reopened else None)
     log_event(db, actor=actor_of(user), action="document.uploaded", case_id=case.id,
               inputs={"document_id": doc.id, "mime": doc.mime, "size": doc.size_bytes,
                       "sha256": doc.sha256[:16], "duplicate_of": doc.duplicate_of_id})
@@ -212,6 +216,18 @@ def mark_analyzing(db: Session, user: User | None, case: Case) -> int:
               inputs={"revision": case.revision})
     db.commit()
     return case.revision
+
+
+def relaunch_analysis(db: Session, user: User | None, case: Case, background) -> str:
+    """After a change made by the accountant (journal correction, version confirmed, proposal rejected): start the
+    analysis again right away, exactly like POST /analyze, so the screen never shows a half-computed case.
+    `background` = FastAPI BackgroundTasks (TestClient runs it synchronously). Returns the case status.
+    Nothing is started for a closed case or one already analysing."""
+    if case.status in (CaseStatus.DONE, CaseStatus.ANALYZING):
+        return case.status
+    rev = mark_analyzing(db, user, case)
+    background.add_task(run_analysis_job, case.id, rev)
+    return CaseStatus.ANALYZING
 
 
 def run_analysis_job(case_id: int, revision: int) -> None:
@@ -288,6 +304,76 @@ def create_proposal(db: Session, case: Case, kind: str, subject: str, body: str,
     return p
 
 
+def export_allowed(db: Session, case: Case) -> tuple[bool, str | None]:
+    """An approved summary that no longer matches the case (a piece arrived after it) blocks the export until a
+    new summary is approved at the current revision. (No summary approved yet: the export keeps its own separate
+    approval, as before.) For the UI: disable « Préparer l'export » and show the reason."""
+    revs = set(db.execute(select(Proposal.revision).where(
+        Proposal.case_id == case.id, Proposal.kind == ProposalKind.SUMMARY,
+        Proposal.status == ProposalStatus.APPROVED)).scalars())
+    if not revs or case.revision in revs:
+        return True, None
+    return False, ("Export bloqué : la synthèse approuvée porte sur une version antérieure du dossier "
+                   f"(révision {max(revs)}, dossier en révision {case.revision}) : approuvez la nouvelle synthèse")
+
+
+def last_rejection(db: Session, case: Case) -> dict | None:
+    """The accountant's refusal, for the agent's next proposal (Bilel): {proposal_id, kind, reason, revision,
+    decided_at} when the LAST decision on this case is a rejection, else None. The reason is the accountant's
+    own text: context for the wording only, never a fact (it cannot remove a gap nor add an amount)."""
+    row = db.execute(select(Decision, Proposal).join(Proposal, Proposal.id == Decision.proposal_id)
+                     .where(Proposal.case_id == case.id).order_by(Decision.id.desc()).limit(1)).first()
+    if row is None or row[0].action != "reject":
+        return None
+    d, p = row
+    return {"proposal_id": p.id, "kind": p.kind, "reason": d.reason, "revision": p.revision,
+            "decided_at": _aware(d.created_at)}
+
+
+def confirm_version(db: Session, user: User, case: Case, keep_doc_id: int, reason: str) -> dict:
+    """« L'expert confirme la version retenue ». Accountant only, reason required. The other version(s) of the
+    same invoice -> SUPERSEDED (never deleted, still viewable), decision stored (b_version_decisions) so every
+    later analysis re-applies it, revision +1 (pending proposals stale), audit version.confirmed.
+    The caller relaunches the analysis (relaunch_analysis), like after a journal correction.
+    403 not an accountant · 404 document not in this case · 400 no reason · 409 analysing / nothing to confirm
+    (already decided). Returns {keep_document_id, superseded: [ids], revision, status}."""
+    from app.dossiers.models import VersionDecision
+
+    if user.role != Role.ACCOUNTANT:
+        raise HTTPException(status_code=403, detail="Seul un comptable habilité confirme une version")
+    doc = db.get(Document, keep_doc_id)
+    if doc is None or doc.case_id != case.id:
+        raise HTTPException(status_code=404, detail="Document introuvable")
+    reason = (reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="Un motif est obligatoire")
+    if case.status == CaseStatus.ANALYZING:
+        raise Conflict("Analyse en cours : attendez la fin de l'analyse avant de confirmer une version")
+    family = checks.version_family(checks.pending_versions(db, case), doc.id)
+    if not family:
+        raise Conflict("Aucune version à confirmer pour ce document (déjà décidé ?)")
+    dropped = sorted(family - {doc.id})
+    actor = actor_of(user)
+    bump_revision(db, case, actor, f"version {doc.id} confirmée")
+    for did in dropped:
+        db.add(VersionDecision(case_id=case.id, keep_document_id=doc.id, dropped_document_id=did,
+                               reason=reason[:500], decided_by=actor, revision=case.revision))
+        other = db.get(Document, did)
+        other.status = DocStatus.SUPERSEDED
+        other.status_reason = (f"Écartée par décision du cabinet : version retenue « {doc.original_name} » "
+                               f"(document {doc.id}) — {reason}")[:300]
+    if doc.replaces_id is None:
+        doc.replaces_id = dropped[-1]
+    if (doc.status_reason or "").startswith(checks.VERSION_PENDING_PREFIX):
+        doc.status_reason = None
+    set_status(db, case, CaseStatus.RECEIVED, actor, "Version retenue confirmée : nouvelle analyse")
+    log_event(db, actor=actor, action="version.confirmed", case_id=case.id,
+              inputs={"keep_document_id": doc.id, "superseded_document_ids": dropped, "revision": case.revision},
+              result=reason[:200])
+    db.commit()
+    return {"keep_document_id": doc.id, "superseded": dropped, "revision": case.revision, "status": case.status}
+
+
 # ---- Decisions (the ONLY place where something leaves the firm) ---------------------------
 def decide(db: Session, user: User, case: Case, proposal_id: int, data: DecisionIn) -> DecisionOut:
     if user.role != Role.ACCOUNTANT:
@@ -326,6 +412,11 @@ def decide(db: Session, user: User, case: Case, proposal_id: int, data: Decision
 
     if data.action != "approve":
         raise HTTPException(status_code=400, detail="Action inconnue")
+
+    if p.kind == ProposalKind.EXPORT:
+        allowed, why = export_allowed(db, case)
+        if not allowed:
+            raise Conflict(why)
 
     # Optional edit by the accountant: the approved text is exactly what they submitted
     subject, body = p.subject, p.body
@@ -528,8 +619,8 @@ def correct_field(db: Session, user: User, case: Case, field_id: int, new_value:
         except AmountFormatError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
     db.add(nf)
-    if case.status != CaseStatus.DONE:
-        set_status(db, case, CaseStatus.RECEIVED, actor_of(user))
+    set_status(db, case, CaseStatus.RECEIVED, actor_of(user),   # new content: a closed case is reopened too
+               "Champ corrigé après clôture : dossier rouvert" if case.status == CaseStatus.DONE else None)
     log_event(db, actor=actor_of(user), action="field.corrected", case_id=case.id,
               inputs={"field_id": field_id, "name": f.name}, result=reason.strip()[:200])
     db.commit()
@@ -540,5 +631,6 @@ __all__ = [
     "Conflict", "StaleRevision", "UploadRejected", "create_case", "add_document", "mark_analyzing",
     "run_analysis_job", "create_proposal", "decide", "list_cases", "build_case_view", "client_messages",
     "correct_field", "bump_revision", "content_hash", "set_status", "recover_interrupted_analyses",
-    "ALLOWED_TRANSITIONS", "IllegalTransition",
+    "ALLOWED_TRANSITIONS", "IllegalTransition", "relaunch_analysis", "confirm_version", "last_rejection",
+    "export_allowed",
 ]

@@ -44,6 +44,15 @@ def add_invoice(db, case, user, name="f.pdf", mime="application/pdf", quality=Fi
     return d
 
 
+def keep_version(db, case, doc, reason="Rectificatif vérifié par le cabinet") -> dict:
+    """What the accountant does in the UI: « confirmer cette version comme version retenue »."""
+    from sqlalchemy import select
+
+    from app.core.models import Role, User
+    expert = db.execute(select(User).where(User.role == Role.ACCOUNTANT).limit(1)).scalar_one()
+    return service.confirm_version(db, expert, case, doc.id, reason)
+
+
 def invoice_fields(number, supplier, mf, day, ht, vat, ttc, stamp="1,000", payable=None, rate="19", **extra):
     out = dict(supplier_name=supplier, matricule_fiscal=mf, invoice_number=number, invoice_date=day,
                currency="TND", total_ht=ht, vat_rate=rate, vat_amount=vat, total_ttc=ttc, stamp_duty=stamp,

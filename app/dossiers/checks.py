@@ -5,7 +5,10 @@
 Public API (docs/CONTRACT.md):
     check_invoice(db, case, document_id)          -> list[CheckResult]   invoice arithmetic / format / period
     check_link(db, case, bank_line_id, document_id|None, reason="") -> Link   justified|conflict|missing|review
-    resolve_versions(db, case, actor="agent")    -> list[dict]   rectificative -> SUPERSEDED, same invoice -> DUPLICATE
+    resolve_versions(db, case, actor="agent")    -> list[dict]   same invoice -> DUPLICATE (auto); rectificative /
+                                                                  divergent version -> both kept, « à confirmer »
+    pending_versions(db, case)                   -> list[dict]   version pairs waiting for the accountant
+    compare_versions(db, case, doc_a, doc_b)     -> list[dict]   [{field, label, a, b, changed}] side by side
     classify_scope(db, case, actor="agent")      -> list[dict]   bank fees / salaries / internal transfers -> out of scope
     find_candidates(db, case, bank_line_id)      -> list[dict]   invoices whose amount matches a debit (for the agent)
     case_alerts(db, case) · counters(db, case) · totals(db, case) · prioritize(summaries, today=None)
@@ -64,7 +67,7 @@ WARNING_CODES = {"MF_FORMAT", "STAMP_AMOUNT", "INVOICE_DATE_IN_PERIOD", "PAYMENT
 INVOICE_CODES = {"FIELD_MISSING", "TTC_EQUALS_HT_PLUS_VAT", "VAT_RATE_COVERED", "VAT_EQUALS_RATE_X_HT",
                  "STAMP_PRESENT", "STAMP_AMOUNT", "PAYABLE_EQUALS_TTC_PLUS_STAMP", "MF_FORMAT", "CURRENCY_TND",
                  "INVOICE_DATE_IN_PERIOD"}
-VERSION_CODES = {"DUPLICATE_NUMBER", "POSSIBLE_DUPLICATE", "RECTIFIES_UNKNOWN"}
+VERSION_CODES = {"DUPLICATE_NUMBER", "POSSIBLE_DUPLICATE", "RECTIFIES_UNKNOWN", "VERSION_TO_CONFIRM"}
 
 # ---- Out-of-scope bank lines (classify_scope) ----------------------------------------------------
 # (regex on the normalized label, reason shown to the accountant). Word boundaries avoid "COMPTOIR" etc.
@@ -322,7 +325,16 @@ def check_invoice(db: Session, case: Case, document_id: int) -> list[CheckResult
 
 
 # ---- 3. Versions: rectificatives and business duplicates -----------------------------------------
+# Cahier §2/§4: « Même référence mais contenu divergent -> version à comparer, possible rectificatif soumis à
+# décision » then « L'expert confirme la version retenue ». So plain code DETECTS the two versions, both stay
+# visible and the bank line is « à vérifier » until an accountant confirms one (service.confirm_version, stored in
+# b_version_decisions). Only a strict duplicate (same supplier, number and amounts: photo then PDF) stays automatic.
 _RECTIF_SUFFIX = re.compile(r"^(R|RECT|RECTIF|RECTIFICATIVE|BIS|AV|V)\d{0,2}$")
+VERSION_PENDING_PREFIX = "À confirmer par le cabinet"            # Document.status_reason while undecided
+CONFIRM_TAIL = "l'expert confirme la version retenue"           # in Link.reason / alerts: a cabinet decision
+COMPARE_FIELDS = [("invoice_number", "n° de facture"), ("invoice_date", "date"), ("supplier_name", "fournisseur"),
+                  ("total_ht", "total HT"), ("vat_amount", "TVA"), ("total_ttc", "total TTC"),
+                  ("stamp_duty", "timbre"), ("amount_payable", "net à payer")]
 
 
 def _supplier_ids(fm: dict[str, ExtractedField]) -> tuple[str | None, str | None]:
@@ -342,17 +354,33 @@ def _same_supplier(a: dict, b: dict) -> bool | None:
     return None
 
 
+def version_decisions(db: Session, case: Case) -> dict:
+    """dropped_document_id -> latest VersionDecision (the accountant's choice) for this case."""
+    from app.dossiers.models import VersionDecision  # local: models imports core only, keeps import order simple
+    out = {}
+    for d in db.execute(select(VersionDecision).where(VersionDecision.case_id == case.id)
+                        .order_by(VersionDecision.id)).scalars():
+        out[d.dropped_document_id] = d
+    return out
+
+
 def retained_document(db: Session, doc: Document) -> Document:
-    """Follow duplicate_of / replaced-by links to the version that counts (max 10 hops)."""
+    """Follow duplicate_of / cabinet decision / replaced-by links to the version that counts (max 10 hops)."""
+    from app.dossiers.models import VersionDecision
     seen = set()
     while doc.id not in seen and len(seen) < 10:
         seen.add(doc.id)
         if doc.status == DocStatus.DUPLICATE and doc.duplicate_of_id:
             doc = db.get(Document, doc.duplicate_of_id) or doc
         elif doc.status == DocStatus.SUPERSEDED:
-            newer = db.execute(select(Document).where(Document.case_id == doc.case_id,
-                                                      Document.replaces_id == doc.id)
-                               .order_by(Document.id.desc()).limit(1)).scalar_one_or_none()
+            dec = db.execute(select(VersionDecision).where(VersionDecision.case_id == doc.case_id,
+                                                           VersionDecision.dropped_document_id == doc.id)
+                             .order_by(VersionDecision.id.desc()).limit(1)).scalar_one_or_none()
+            newer = db.get(Document, dec.keep_document_id) if dec is not None else None
+            if newer is None:
+                newer = db.execute(select(Document).where(Document.case_id == doc.case_id,
+                                                          Document.replaces_id == doc.id)
+                                   .order_by(Document.id.desc()).limit(1)).scalar_one_or_none()
             if newer is None:
                 break
             doc = newer
@@ -361,14 +389,213 @@ def retained_document(db: Session, doc: Document) -> Document:
     return doc
 
 
+def _version_facts(db: Session, case: Case) -> dict:
+    """PURE (writes nothing): what the documents say about versions, given the cabinet's past decisions.
+    Returns {"by_id", "decided": {dropped_id: decision}, "dup_of": {doc_id: keeper_id},
+             "pairs": [{old, new, kind}], "flags": [{document_id, code, message, expected, observed}]}."""
+    docs = list(db.execute(select(Document).where(Document.case_id == case.id,
+                                                  Document.family == DocFamily.INVOICE)
+                           .order_by(Document.id)).scalars())
+    by_id = {d.id: d for d in docs}
+    decisions = version_decisions(db, case)
+    info: dict[int, dict] = {}
+    for d in docs:
+        if d.status in (DocStatus.UNREADABLE, DocStatus.REJECTED):
+            continue
+        if d.status == DocStatus.DUPLICATE and d.duplicate_of_id:
+            orig = by_id.get(d.duplicate_of_id) or db.get(Document, d.duplicate_of_id)
+            if orig is None or orig.sha256 == d.sha256:
+                continue  # exact byte copy, set at upload: never ours to change
+        fm = field_map(db, case, d.id)
+        mf, name = _supplier_ids(fm)
+        dec = decisions.get(d.id)
+        info[d.id] = {
+            "doc": d,
+            "number": normalize_invoice_number(_t(fm, "invoice_number")),
+            "number_raw": _t(fm, "invoice_number"),
+            "rectifies": normalize_invoice_number(_t(fm, "rectifies_invoice")),
+            "rectifies_raw": _t(fm, "rectifies_invoice"),
+            "mf": mf,
+            "name": name,
+            "amounts": (_m(fm, "total_ht"), _m(fm, "vat_amount"), _m(fm, "total_ttc"), payable_of(fm)),
+            "date": parse_date(_t(fm, "invoice_date")),
+            "confirmed": sum(1 for f in fm.values() if f.quality == FieldQuality.CONFIRMED),
+            "dropped": dec is not None and dec.keep_document_id != d.id and dec.keep_document_id in by_id,
+        }
+    decided = {i: decisions[i] for i, x in info.items() if x["dropped"]}
+    flags: list[dict] = []
+    pairs: list[dict] = []
+    dup_of: dict[int, int] = {}
+
+    def flag(doc_id: int, code: str, msg: str, expected=None, observed=None):
+        flags.append({"document_id": doc_id, "code": code, "message": msg, "expected": expected,
+                      "observed": observed})
+
+    def pair(a: dict, b: dict, kind: str):
+        old, new = sorted((a, b), key=lambda x: (x["date"] or date.min, x["doc"].id))
+        pairs.append({"old": old["doc"].id, "new": new["doc"].id, "kind": kind,
+                      "old_number": old["number_raw"], "new_number": new["number_raw"]})
+
+    # 1) same number: strict duplicate (automatic) or divergent content (decision)
+    groups: dict[str, list[dict]] = {}
+    for x in info.values():
+        if x["number"]:
+            groups.setdefault(x["number"], []).append(x)
+    for grp in groups.values():
+        if len(grp) < 2:
+            continue
+        # keeper first: a version the cabinet dropped (so its copies follow it), then PDF > image,
+        # more confirmed fields, oldest
+        grp.sort(key=lambda x: (0 if x["dropped"] else 1, 0 if x["doc"].mime == "application/pdf" else 1,
+                                -x["confirmed"], x["doc"].id))
+        keeper = grp[0]
+        for other in grp[1:]:
+            if other["dropped"]:
+                continue
+            same_sup = _same_supplier(keeper, other)
+            if same_sup is False:
+                continue  # two suppliers may legitimately use the same numbering
+            complete = None not in keeper["amounts"][2:] and None not in other["amounts"][2:]
+            same_amounts = complete and all(
+                a is None or b is None or abs(a - b) <= TOLERANCE
+                for a, b in zip(keeper["amounts"], other["amounts"]))
+            if same_sup is True and same_amounts:
+                dup_of[other["doc"].id] = keeper["doc"].id
+            elif keeper["dropped"]:
+                continue  # the cabinet already chose between these versions
+            elif same_sup is True and complete:
+                flag(other["doc"].id, "DUPLICATE_NUMBER",
+                     f"Même fournisseur et même numéro « {other['number_raw']} » que le document "
+                     f"{keeper['doc'].id} mais montants différents ({format_tnd(other['amounts'][3])} vs "
+                     f"{format_tnd(keeper['amounts'][3])}) : version à comparer", expected=format_tnd(keeper["amounts"][3]),
+                     observed=format_tnd(other["amounts"][3]))
+                pair(keeper, other, "same_number")
+            else:
+                flag(other["doc"].id, "POSSIBLE_DUPLICATE",
+                     f"Peut-être la même facture que le document {keeper['doc'].id} (numéro « {other['number_raw']} »)"
+                     " mais fournisseur ou montants illisibles : revue",
+                     expected="1 exemplaire", observed=f"aussi document {keeper['doc'].id}")
+
+    # 2) rectificatives among what is left (A-103 -> A-103-R -> A-103-R2); dropped versions lead to their keeper
+    live = [x for x in info.values() if x["doc"].id not in dup_of]
+    replaced_by: dict[int, int] = {i: dec.keep_document_id for i, dec in decided.items()}
+
+    def head(o: dict) -> dict:
+        hops = 0
+        while o["doc"].id in replaced_by and replaced_by[o["doc"].id] in info and hops < 10:
+            o, hops = info[replaced_by[o["doc"].id]], hops + 1
+        return o
+
+    def find_target(new: dict) -> tuple[dict | None, bool]:
+        if not new["number"] and not new["rectifies"]:
+            return None, False
+        cands, any_hit = [], False
+        for o in live:
+            if o is new or not o["number"]:
+                continue
+            same = _same_supplier(new, o)
+            if same is False:
+                continue
+            if new["rectifies"]:
+                hit = o["number"] == new["rectifies"]
+            else:
+                rest = new["number"][len(o["number"]):] if new["number"].startswith(o["number"]) else ""
+                hit = bool(rest) and bool(_RECTIF_SUFFIX.match(rest)) and same is True
+            if hit:
+                any_hit = True
+                h = head(o)
+                if h is not new and not h["dropped"] and h["number"] != new["number"]:
+                    cands.append(h)
+        return (max(cands, key=lambda o: o["doc"].id) if cands else None), any_hit
+
+    seen_pairs = {frozenset((p["old"], p["new"])) for p in pairs}
+    for new in sorted((x for x in live if not x["dropped"]), key=lambda x: (x["date"] or date.min, x["doc"].id)):
+        old, any_hit = find_target(new)
+        if old is None:
+            if not any_hit and new["rectifies"] and new["rectifies"] != new["number"]:
+                flag(new["doc"].id, "RECTIFIES_UNKNOWN",
+                     f"Facture rectificative de « {new['rectifies_raw']} » : facture d'origine non reçue",
+                     expected=new["rectifies_raw"], observed="—")
+            continue
+        key = frozenset((old["doc"].id, new["doc"].id))
+        if key not in seen_pairs:
+            seen_pairs.add(key)
+            pairs.append({"old": old["doc"].id, "new": new["doc"].id, "kind": "rectificative",
+                          "old_number": old["number_raw"], "new_number": new["number_raw"]})
+        replaced_by[old["doc"].id] = new["doc"].id
+    return {"by_id": by_id, "decided": decided, "dup_of": dup_of, "pairs": pairs, "flags": flags}
+
+
+def _pair_message(p: dict, by_id: dict) -> str:
+    o, n = by_id[p["old"]], by_id[p["new"]]
+    if p["kind"] == "rectificative":
+        return (f"Rectificatif « {p['new_number']} » (document {n.id}) de « {p['old_number']} » (document {o.id}) : "
+                f"les deux versions restent visibles, {CONFIRM_TAIL}")
+    return (f"Deux versions de la facture « {p['old_number']} » au contenu différent (documents {o.id} et {n.id}) : "
+            f"{CONFIRM_TAIL}")
+
+
+def pending_versions(db: Session, case: Case) -> list[dict]:
+    """Version pairs waiting for the accountant (nothing counted for them yet). Pure read, for the UI, the agent
+    and check_link: [{old_document_id, new_document_id, old_name, new_name, old_number, new_number,
+    kind: "rectificative"|"same_number", message}]."""
+    f = _version_facts(db, case)
+    return [{"old_document_id": p["old"], "new_document_id": p["new"],
+             "old_name": f["by_id"][p["old"]].original_name, "new_name": f["by_id"][p["new"]].original_name,
+             "old_number": p["old_number"], "new_number": p["new_number"], "kind": p["kind"],
+             "message": _pair_message(p, f["by_id"])} for p in f["pairs"]]
+
+
+def version_family(pending: list[dict], document_id: int) -> set[int]:
+    """All documents linked to document_id through pending pairs (A-103, A-103-R, A-103-R2...), itself included.
+    Empty set when the document is not waiting for a decision."""
+    fam, todo = set(), [document_id]
+    while todo:
+        x = todo.pop()
+        for p in pending:
+            ends = {p["old_document_id"], p["new_document_id"]}
+            if x in ends:
+                for y in ends - fam:
+                    fam.add(y)
+                    todo.append(y)
+    return fam
+
+
+def compare_versions(db: Session, case: Case, doc_a: int | Document, doc_b: int | Document) -> list[dict]:
+    """Field by field, for the side-by-side view: [{field, label, a, b, changed}] (money shown 1 234,000, compared
+    in millimes; dates and numbers compared normalized). ValueError if a document is not an invoice of this case."""
+    docs = []
+    for x in (doc_a, doc_b):
+        d = x if isinstance(x, Document) else db.get(Document, x)
+        if d is None or d.case_id != case.id or d.family != DocFamily.INVOICE:
+            raise ValueError("document not in this case")
+        docs.append(d)
+    fa, fb = field_map(db, case, docs[0].id), field_map(db, case, docs[1].id)
+    rows = []
+    for name, label in COMPARE_FIELDS:
+        if name == "amount_payable":
+            va, vb = payable_of(fa), payable_of(fb)
+            da, dbb, changed = format_tnd(va) if va is not None else None, format_tnd(vb) if vb is not None else None, va != vb
+        elif name in ("total_ht", "vat_amount", "total_ttc", "stamp_duty"):
+            va, vb = _m(fa, name), _m(fb, name)
+            da, dbb, changed = format_tnd(va) if va is not None else None, format_tnd(vb) if vb is not None else None, va != vb
+        else:
+            da, dbb = _t(fa, name), _t(fb, name)
+            norm = {"invoice_date": parse_date, "invoice_number": normalize_invoice_number}.get(name, normalize_text)
+            changed = norm(da) != norm(dbb)
+        rows.append({"field": name, "label": label, "a": da, "b": dbb, "changed": bool(changed)})
+    return rows
+
+
 def resolve_versions(db: Session, case: Case, actor: str = "agent") -> list[dict]:
     """Decide which invoice versions count. Call after extraction (fields written). Idempotent.
 
-    - Rectificative: field `rectifies_invoice` = old number, or same supplier + number = old number + suffix
-      (A-103 -> A-103-R / A103R / A-103-BIS). Old document -> SUPERSEDED, new.replaces_id = old.id.
-    - Business duplicate: same supplier + same number + same amounts (photo then PDF of the same invoice)
-      -> DUPLICATE, duplicate_of_id = the best copy (PDF > image, more confirmed fields, oldest).
-    - Same number but different amounts, or supplier unknown -> NOT changed, flagged for review.
+    - Strict duplicate (same supplier + number + amounts: photo then PDF) -> DUPLICATE of the best copy
+      (PDF > image, more confirmed fields, oldest). Automatic.
+    - Rectificative (field `rectifies_invoice`, or A-103 -> A-103-R / A103R / A-103-BIS, same supplier) and
+      same number with different amounts -> BOTH stay active, flag VERSION_TO_CONFIRM / DUPLICATE_NUMBER: the
+      accountant keeps one with service.confirm_version(); the bank line stays « à vérifier » until then.
+    - Versions already decided by the cabinet -> the dropped one is SUPERSEDED (never deleted), re-applied here.
     Exact byte duplicates (set at upload by add_document) are never touched.
     Returns the list of changes/flags (short facts, for the agent trace).
     """
@@ -387,114 +614,44 @@ def resolve_versions(db: Session, case: Case, actor: str = "agent") -> list[dict
             orig = by_id.get(d.duplicate_of_id) or db.get(Document, d.duplicate_of_id)
             if orig is not None and orig.sha256 != d.sha256:   # business duplicate, not byte copy
                 d.status, d.status_reason, d.duplicate_of_id = DocStatus.ACTIVE, None, None
+        elif d.status == DocStatus.ACTIVE and (d.status_reason or "").startswith(VERSION_PENDING_PREFIX):
+            d.status_reason = None
     db.execute(delete(CheckResult).where(CheckResult.case_id == case.id, CheckResult.revision == case.revision,
                                          CheckResult.bank_line_id.is_(None), CheckResult.code.in_(VERSION_CODES)))
+    db.flush()
 
-    info: dict[int, dict] = {}
-    for d in docs:
-        if d.status != DocStatus.ACTIVE:
-            continue
-        fm = field_map(db, case, d.id)
-        mf, name = _supplier_ids(fm)
-        info[d.id] = {
-            "doc": d,
-            "number": normalize_invoice_number(_t(fm, "invoice_number")),
-            "number_raw": _t(fm, "invoice_number"),
-            "rectifies": normalize_invoice_number(_t(fm, "rectifies_invoice")),
-            "rectifies_raw": _t(fm, "rectifies_invoice"),
-            "mf": mf,
-            "name": name,
-            "amounts": (_m(fm, "total_ht"), _m(fm, "vat_amount"), _m(fm, "total_ttc"), payable_of(fm)),
-            "date": parse_date(_t(fm, "invoice_date")),
-            "confirmed": sum(1 for f in fm.values() if f.quality == FieldQuality.CONFIRMED),
-        }
+    f = _version_facts(db, case)
     flags: list[dict] = []
-
-    def flag(doc_id: int, code: str, msg: str, expected=None, observed=None):
-        _add(db, case, code, False, msg, document_id=doc_id, expected=expected, observed=observed)
-        flags.append({"document_id": doc_id, "flag": code, "message": msg})
-
-    # 2) rectificatives (old -> SUPERSEDED, new.replaces_id = old.id; chains A-103 -> A-103-R -> A-103-R2)
-    replaced_by: dict[int, int] = {}
-
-    def head(o: dict) -> dict:
-        while o["doc"].id in replaced_by:
-            o = info[replaced_by[o["doc"].id]]
-        return o
-
-    def find_target(new: dict) -> dict | None:
-        if not new["number"] and not new["rectifies"]:
-            return None
-        cands = []
-        for o in info.values():
-            if o is new or not o["number"]:
-                continue
-            same = _same_supplier(new, o)
-            if same is False:
-                continue
-            if new["rectifies"]:
-                hit = o["number"] == new["rectifies"]
-            else:
-                rest = new["number"][len(o["number"]):] if new["number"].startswith(o["number"]) else ""
-                hit = bool(rest) and bool(_RECTIF_SUFFIX.match(rest)) and same is True
-            if hit:
-                h = head(o)
-                if h is not new and h["doc"].status == DocStatus.ACTIVE:
-                    cands.append(h)
-        return max(cands, key=lambda o: o["doc"].id) if cands else None
-
-    for new in sorted(info.values(), key=lambda x: (x["date"] or date.min, x["doc"].id)):
-        if new["doc"].status != DocStatus.ACTIVE:
-            continue
-        old = find_target(new)
-        if old is None:
-            if new["rectifies"] and new["rectifies"] != new["number"]:
-                flag(new["doc"].id, "RECTIFIES_UNKNOWN",
-                     f"Facture rectificative de « {new['rectifies_raw']} » : facture d'origine non reçue",
-                     expected=new["rectifies_raw"], observed="—")
-            continue
-        old["doc"].status = DocStatus.SUPERSEDED
-        old["doc"].status_reason = (f"Remplacée par la facture rectificative « {new['number_raw']} » "
-                                    f"(document {new['doc'].id}) : ne compte plus dans les totaux")[:300]
-        new["doc"].replaces_id = old["doc"].id
-        replaced_by[old["doc"].id] = new["doc"].id
-
-    # 3) business duplicates among what is still active
-    active = [x for x in info.values() if x["doc"].status == DocStatus.ACTIVE and x["number"]]
-    groups: dict[str, list[dict]] = {}
-    for x in active:
-        groups.setdefault(x["number"], []).append(x)
-    for number, grp in groups.items():
-        if len(grp) < 2:
-            continue
-        # best copy first: PDF > image, more confirmed fields, oldest
-        grp.sort(key=lambda x: (0 if x["doc"].mime == "application/pdf" else 1, -x["confirmed"], x["doc"].id))
-        keeper = grp[0]
-        for other in grp[1:]:
-            same_sup = _same_supplier(keeper, other)
-            if same_sup is False:
-                continue  # two suppliers may legitimately use the same numbering
-            complete = None not in keeper["amounts"][2:] and None not in other["amounts"][2:]
-            same_amounts = complete and all(
-                a is None or b is None or abs(a - b) <= TOLERANCE
-                for a, b in zip(keeper["amounts"], other["amounts"]))
-            if same_sup is True and same_amounts:
-                other["doc"].status = DocStatus.DUPLICATE
-                other["doc"].duplicate_of_id = keeper["doc"].id
-                other["doc"].status_reason = (
-                    f"Même facture que le document {keeper['doc'].id} « {keeper['doc'].original_name} » "
-                    f"(même fournisseur, numéro et montants) : comptée une seule fois")[:300]
-            elif same_sup is True and complete:
-                flag(other["doc"].id, "DUPLICATE_NUMBER",
-                     f"Même fournisseur et même numéro « {other['number_raw']} » que le document "
-                     f"{keeper['doc'].id} mais montants différents ({format_tnd(other['amounts'][3])} vs "
-                     f"{format_tnd(keeper['amounts'][3])}) : revue", expected=format_tnd(keeper["amounts"][3]),
-                     observed=format_tnd(other["amounts"][3]))
-            else:
-                flag(other["doc"].id, "POSSIBLE_DUPLICATE",
-                     f"Peut-être la même facture que le document {keeper['doc'].id} (numéro « {other['number_raw']} »)"
-                     " mais fournisseur ou montants illisibles : revue",
-                     expected="1 exemplaire", observed=f"aussi document {keeper['doc'].id}")
+    # 2) the cabinet's decisions
+    for did, dec in f["decided"].items():
+        d, keep = by_id[did], by_id[dec.keep_document_id]
+        d.status = DocStatus.SUPERSEDED
+        d.status_reason = (f"Écartée par décision du cabinet : version retenue « {keep.original_name} » "
+                           f"(document {keep.id}) — {dec.reason}")[:300]
+        if keep.replaces_id is None:
+            keep.replaces_id = d.id
+    # 3) strict duplicates
+    for did, kid in f["dup_of"].items():
+        d, keep = by_id[did], by_id[kid]
+        d.status, d.duplicate_of_id = DocStatus.DUPLICATE, kid
+        d.status_reason = (f"Même facture que le document {kid} « {keep.original_name} » "
+                           f"(même fournisseur, numéro et montants) : comptée une seule fois")[:300]
+    # 4) versions waiting for the accountant: both stay visible and active, nothing decided by code
+    for p in f["pairs"]:
+        msg = _pair_message(p, by_id)
+        for x in (p["old"], p["new"]):
+            if by_id[x].status == DocStatus.ACTIVE:
+                by_id[x].status_reason = f"{VERSION_PENDING_PREFIX} : {msg}"[:300]
+        if p["kind"] == "rectificative":
+            _add(db, case, "VERSION_TO_CONFIRM", False, msg, document_id=p["new"],
+                 expected="version retenue confirmée par le cabinet",
+                 observed=f"2 versions : documents {p['old']} et {p['new']}")
+            flags.append({"document_id": p["new"], "flag": "VERSION_TO_CONFIRM", "message": msg,
+                          "old_document_id": p["old"]})
+    for fl in f["flags"]:
+        _add(db, case, fl["code"], False, fl["message"], document_id=fl["document_id"], expected=fl["expected"],
+             observed=fl["observed"])
+        flags.append({"document_id": fl["document_id"], "flag": fl["code"], "message": fl["message"]})
 
     db.flush()
     changes: list[dict] = []
@@ -507,7 +664,7 @@ def resolve_versions(db: Session, case: Case, actor: str = "agent") -> list[dict
         log_event(db, actor=actor, action="versions.resolved", case_id=case.id,
                   inputs={"revision": case.revision,
                           "changes": [{k: v for k, v in c.items() if v is not None} for c in changes],
-                          "flags": [{"document_id": f["document_id"], "flag": f["flag"]} for f in flags]})
+                          "flags": [{"document_id": x["document_id"], "flag": x["flag"]} for x in flags]})
     return changes + flags
 
 
@@ -594,6 +751,11 @@ def check_link(db: Session, case: Case, bank_line_id: int, document_id: int | No
         matching = {c["document_id"]: c for c in find_candidates(db, case, bank_line_id)}
         ids = sorted({i for i in list(ambiguous_candidates) + ([document_id] if document_id else [])
                       if i in matching})
+        fam = version_family(pending_versions(db, case), ids[0]) if len(ids) >= 2 else set()
+        if fam and set(ids) <= fam:
+            # two versions of the SAME invoice (A-103 / A-103-R) are not rival invoices: the line waits for the
+            # accountant's version decision (handled below), not for a human choice between suppliers
+            document_id, ids = document_id or max(ids), []
         if len(ids) >= 2:
             names = ", ".join(f"{matching[i]['name']} (document {i})" for i in ids)
             msg = (f"Ambigu : {len(ids)} pièces au même montant {format_tnd(bl.amount_millimes)} : {names}"
@@ -629,6 +791,9 @@ def check_link(db: Session, case: Case, bank_line_id: int, document_id: int | No
     if kept.id != doc.id:
         notes.append(f"document {doc.id} remplacé par la version retenue {kept.id}")
         doc = kept
+    # Two versions of this invoice wait for the accountant: never justified by code before the decision
+    pending = [p for p in pending_versions(db, case) if doc.id in (p["old_document_id"], p["new_document_id"])]
+    family = version_family(pending, doc.id) if pending else set()
     if doc.status in (DocStatus.UNREADABLE, DocStatus.REJECTED):
         review.append(f"pièce « {doc.original_name} » {doc.status}")
         _add(db, case, "DOCUMENT_NOT_RETAINED", False, f"Pièce « {doc.original_name} » non exploitable : revue",
@@ -665,6 +830,7 @@ def check_link(db: Session, case: Case, bank_line_id: int, document_id: int | No
         else:
             # Ambiguity: another retained invoice has the same amount and fits the label at least as well
             others = [c for c in find_candidates(db, case, bank_line_id) if c["document_id"] != doc.id
+                      and c["document_id"] not in family          # the other version is not a rival invoice
                       and not _used_elsewhere(db, case, c["document_id"], bank_line_id)]
             mine = _label_score(bl.label, _t(fm, "supplier_name"))
             rivals = [c for c in others if c["label_score"] >= mine]
@@ -696,7 +862,15 @@ def check_link(db: Session, case: Case, bank_line_id: int, document_id: int | No
         _add(db, case, "PAYMENT_BEFORE_INVOICE", False, msg, document_id=doc.id, bank_line_id=bank_line_id,
              expected=f"≥ {inv_date:%d/%m/%Y}", observed=_fmt_date(bl.op_date))
 
-    if conflict:
+    if pending:
+        what = "rectificatif" if any(p["kind"] == "rectificative" for p in pending) else "version"
+        names = " / ".join(f"« {p['old_number']} » (document {p['old_document_id']}) ou « {p['new_number']} » "
+                           f"(document {p['new_document_id']})" for p in pending)
+        status = LinkStatus.REVIEW
+        why = f"À vérifier — {what} à confirmer : {names} : {CONFIRM_TAIL}"
+        if conflict or review:
+            why += " ; " + "; ".join(conflict + review)
+    elif conflict:
         status, why = LinkStatus.CONFLICT, "; ".join(conflict + review)
     elif review:
         status, why = LinkStatus.REVIEW, "; ".join(review)
@@ -755,7 +929,9 @@ def case_alerts(db: Session, case: Case) -> list[dict]:
         if link.status != LinkStatus.JUSTIFIED and bl.in_scope:
             alerts.append({"type": link.status, "bank_line_id": bl.id, "document_id": link.document_id,
                            "date": str(bl.op_date) if bl.op_date else None, "label": bl.label,
-                           "amount": format_tnd(bl.amount_millimes), "reason": link.reason})
+                           "amount": format_tnd(bl.amount_millimes), "reason": link.reason,
+                           # a version to confirm is the cabinet's decision: nothing to ask the client
+                           "cabinet_decision": CONFIRM_TAIL in (link.reason or "")})
     if links:  # analysis produced links: an in-scope line left without a decision must not disappear
         for bl in db.execute(select(BankLine).where(BankLine.case_id == case.id, BankLine.in_scope.is_(True))
                              .order_by(BankLine.row_index)).scalars():
@@ -768,9 +944,11 @@ def case_alerts(db: Session, case: Case) -> list[dict]:
             CheckResult.case_id == case.id, CheckResult.revision == case.revision, CheckResult.ok.is_(False),
             CheckResult.bank_line_id.is_(None),
             CheckResult.code.in_({"INVOICE_DATE_IN_PERIOD", "DUPLICATE_NUMBER", "POSSIBLE_DUPLICATE",
-                                  "RECTIFIES_UNKNOWN"}))).scalars():
-        alerts.append({"type": "wrong_period" if c.code == "INVOICE_DATE_IN_PERIOD" else LinkStatus.REVIEW,
-                       "code": c.code, "document_id": c.document_id, "reason": c.message})
+                                  "RECTIFIES_UNKNOWN", "VERSION_TO_CONFIRM"}))).scalars():
+        typ = {"INVOICE_DATE_IN_PERIOD": "wrong_period", "VERSION_TO_CONFIRM": "version_to_confirm"}.get(
+            c.code, LinkStatus.REVIEW)
+        alerts.append({"type": typ, "code": c.code, "document_id": c.document_id, "reason": c.message,
+                       "cabinet_decision": c.code in ("VERSION_TO_CONFIRM", "DUPLICATE_NUMBER")})
     for d in db.execute(select(Document).where(Document.case_id == case.id,
                                                Document.status.in_([DocStatus.UNREADABLE, DocStatus.REJECTED]))).scalars():
         alerts.append({"type": "unreadable", "document_id": d.id, "name": d.original_name, "reason": d.status_reason})
