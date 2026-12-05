@@ -60,6 +60,20 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  // Document previews load one after the other: each opening is audited, and parallel openings raced on the
+  // audit chain (UNIQUE events.seq -> 500). Without JS the <noscript> twins load them directly.
+  const previews = Array.from(document.querySelectorAll("iframe[data-src], img[data-src]"));
+  (function next() {
+    const el = previews.shift();
+    if (!el) return;
+    let done = false;
+    const go = () => { if (!done) { done = true; next(); } };
+    el.addEventListener("load", go, { once: true });
+    el.addEventListener("error", go, { once: true });
+    setTimeout(go, 4000);
+    el.src = el.dataset.src;
+  })();
+
   // Auto-refresh while the agent is analyzing (do not reload while the user is typing)
   if (document.body.dataset.autorefresh === "1") {
     setTimeout(function again() {

@@ -26,7 +26,7 @@
       <h2 id="t-inbox">✉ {{ t('inbox', lang) }}</h2>
       {% for m in view.messages|reverse %}
         <article class="mail">
-          <div class="mail-head"><strong dir="auto">{{ m.subject }}</strong><span class="small muted num">{{ m.created_at.strftime('%d/%m/%Y %H:%M') }}</span></div>
+          <div class="mail-head"><strong dir="auto">{{ m.subject }}</strong><span class="small muted num">{{ (m.created_at|local).strftime('%d/%m/%Y %H:%M') }}</span></div>
           <div dir="auto">{{ m.body }}</div></article>
       {% else %}<p class="empty">{{ t('no_messages', lang) }}</p>{% endfor %}
     </section>
@@ -55,10 +55,10 @@
       <ul class="files-list">
       {% for d in view.documents %}{% set ds = client_doc_state(d) %}
         <li><strong dir="auto">{{ d.original_name }}</strong>
-          <span class="small muted">· {{ t('received_on', lang) }} <span class="num">{{ d.created_at.strftime('%d/%m %H:%M') }}</span></span><br>
+          <span class="small muted">· {{ t('received_on', lang) }} <span class="num">{{ (d.created_at|local).strftime('%d/%m %H:%M') }}</span></span><br>
           <span class="badge {{ 'b-ok' if ds == 'doc_active' else ('b-bad' if ds in ('doc_unreadable', 'doc_rejected') else 'b-info') }}">{{ t(ds, lang) }}</span>
           {% if ds == 'doc_unreadable' %}<div class="small">{{ t('unreadable_help', lang) }}</div>
-          {% elif d.status_reason and ds != 'doc_active' %}<div class="small muted">{{ d.status_reason }}</div>{% endif %}</li>
+          {% elif d.status_reason and ds != 'doc_active' and lang == 'fr' %}<div class="small muted">{{ d.status_reason }}</div>{% endif %}</li>
       {% else %}<li class="empty">—</li>{% endfor %}
       </ul>
     </section>

@@ -4,6 +4,8 @@ Each entry is (fr, en, ar). Placeholders use str.format: t("fl_files_received", 
 """
 from __future__ import annotations
 
+import re
+
 _T: dict[str, tuple[str, str, str]] = {
     # ---- Common / top bar
     "app_tagline": ("Justificatifs vérifiés, relances prêtes, le comptable décide.",
@@ -98,8 +100,16 @@ _T: dict[str, tuple[str, str, str]] = {
     "fl_request_sent": ("Demande envoyée au cabinet.", "Request sent to the firm.", "تم إرسال الطلب إلى المكتب."),
     "fl_decided": ("Décision enregistrée.", "Decision recorded.", "تم تسجيل القرار."),
     "fl_sent": ("Message envoyé au client.", "Message sent to the client.", "تم إرسال الرسالة إلى العميل."),
-    "fl_rejected": ("Proposition refusée : rien n'a été envoyé.", "Proposal rejected: nothing was sent.",
-                    "تم رفض الاقتراح: لم يرسل أي شيء."),
+    "fl_rejected": ("Refusée — aucun envoi au client.", "Rejected — nothing sent to the client.",
+                    "مرفوض — لم يُرسل أي شيء إلى العميل."),
+    "fl_rejected_new": ("Refusée — aucun envoi au client. Nouvelle proposition en préparation (elle tient compte "
+                        "du motif).",
+                        "Rejected — nothing sent to the client. A new proposal is being prepared (it takes the "
+                        "reason into account).",
+                        "مرفوض — لم يُرسل أي شيء إلى العميل. يجري إعداد اقتراح جديد (يأخذ السبب بعين الاعتبار)."),
+    "fl_reject_need_reason": ("Indiquez le motif du refus (obligatoire) : rien n'a été refusé ni envoyé.",
+                              "Enter the reason for rejecting (required): nothing was rejected or sent.",
+                              "أدخل سبب الرفض (إلزامي): لم يُرفض أو يُرسل أي شيء."),
     "fl_export_ready": ("Export comptable prêt au téléchargement.", "Accounting export ready to download.",
                         "التصدير المحاسبي جاهز للتنزيل."),
     "fl_export_prepared": ("Export préparé : il attend votre approbation.", "Export prepared: it awaits your approval.",
@@ -407,6 +417,75 @@ _T: dict[str, tuple[str, str, str]] = {
     "prio_review": ("{n} à vérifier", "{n} to check", "للتحقق: {n}"),
     "prio_journal": ("{n} écart(s) journal", "{n} journal gap(s)", "فوارق الدفتر: {n}"),
     "prio_none": ("rien d'urgent", "nothing urgent", "لا شيء عاجل"),
+    # ---- v1.7: versions to confirm, rejection -> new proposal, export check, F9 ----
+    "versions_compare": ("Deux versions de la même facture : comparer", "Two versions of the same invoice: compare",
+                         "نسختان من نفس الفاتورة: قارن"),
+    "version_to_confirm": ("À vérifier — rectificatif à confirmer", "To check — corrected invoice to confirm",
+                           "للتحقق — فاتورة تصحيحية بانتظار التأكيد"),
+    "version_to_confirm_text": ("Le code n'a pas choisi : tant que le cabinet n'a pas confirmé la version retenue, "
+                                "ce débit n'est pas justifié. Rien n'est demandé au client.",
+                                "The code did not choose: until the firm confirms which version is kept, this debit "
+                                "is not justified. Nothing is asked of the client.",
+                                "لم تختر الشفرة: ما دام المكتب لم يؤكد النسخة المعتمدة، لا يُعتبر هذا الدفع مبرَّرًا. "
+                                "لا يُطلب شيء من العميل."),
+    "version_confirm": ("Confirmer {name} comme version retenue", "Confirm {name} as the version kept",
+                        "تأكيد {name} كنسخة معتمدة"),
+    "version_reason_ph": ("Ex. : facture rectificative reçue du fournisseur", "E.g. corrected invoice from the supplier",
+                          "مثال: فاتورة تصحيحية من المورّد"),
+    "version_replaced": ("remplacée par décision du cabinet", "replaced by the firm's decision",
+                         "استُبدلت بقرار المكتب"),
+    "version_kept": ("version retenue", "version kept", "النسخة المعتمدة"),
+    "version_unchanged": ("inchangé", "unchanged", "دون تغيير"),
+    "version_changed": ("modifié", "changed", "تغيّر"),
+    "version_open_old": ("Consulter l'ancienne version", "Open the old version", "عرض النسخة القديمة"),
+    "version_see": ("Comparer les deux versions", "Compare both versions", "قارن النسختين"),
+    "cons_to_confirm": ("En attente de votre confirmation de la version retenue.",
+                        "Waiting for you to confirm which version is kept.", "في انتظار تأكيدك للنسخة المعتمدة."),
+    "fl_version_need_reason": ("Indiquez un motif pour confirmer la version (obligatoire).",
+                               "Enter a reason to confirm the version (required).", "أدخل سببًا لتأكيد النسخة (إلزامي)."),
+    "fl_version_unavailable": ("Confirmation de version pas encore disponible (fonction du module dossiers).",
+                               "Version confirmation not available yet (file module function).",
+                               "تأكيد النسخة غير متاح بعد (وظيفة وحدة الملفات)."),
+    "fl_version_confirmed": ("Version retenue : {name}. L'autre version reste consultable, barrée.",
+                             "Version kept: {name}. The other version stays visible, struck through.",
+                             "النسخة المعتمدة: {name}. تبقى النسخة الأخرى ظاهرة ومشطوبة."),
+    "verify_export": ("Vérifier l'export", "Check the export", "التحقق من التصدير"),
+    "fl_export_verified": ("Export vérifié : {n} ligne(s) relue(s) · total payé {total} TND",
+                           "Export checked: {n} line(s) read back · total paid {total} TND",
+                           "تم التحقق من التصدير: إعادة قراءة {n} سطر · المجموع المدفوع {total} د.ت"),
+    "fl_export_problems": ("Export à revoir ({n} ligne(s) relue(s)) : {problems}",
+                           "Export to review ({n} line(s) read back): {problems}",
+                           "التصدير يحتاج مراجعة ({n} سطر): {problems}"),
+    "reject_reason_was": ("Motif du refus", "Reason for rejection", "سبب الرفض"),
+    "hl_rejection": ("Motif du refus pris en compte", "Rejection reason taken into account", "أُخذ سبب الرفض بعين الاعتبار"),
+    "rules_done_title": ("Complété par les règles du cabinet", "Completed by the firm's rules",
+                         "أُكمل بقواعد المكتب"),
+    "rules_done_text": ("Le modèle a répondu, puis les règles du cabinet ont terminé les rapprochements (statuts "
+                        "décidés par le code).",
+                        "The model answered, then the firm's rules finished the matching (statuses decided by the code).",
+                        "أجاب النموذج، ثم أكملت قواعد المكتب المطابقات (الحالات تحددها الشفرة)."),
+    "jcalc_title": ("Calcul", "Calculation", "الحساب"),
+    "jcalc_journal": ("Journal", "Journal", "الدفتر"),
+    "jcalc_debit": ("Débit banque", "Bank debit", "الدفع البنكي"),
+    "jcalc_payable": ("Net à payer (facture)", "Net payable (invoice)", "الصافي للدفع (الفاتورة)"),
+    "see_proof": ("Voir la preuve et le calcul", "See the proof and the calculation", "عرض الدليل والحساب"),
+    "tool_attente_cabinet": ("En attente d'une action du cabinet (rien n'est demandé au client)",
+                             "Waiting for the firm (nothing is asked of the client)",
+                             "في انتظار إجراء من المكتب (لا يُطلب شيء من العميل)"),
+    "tool_cout_modele": ("Coût du modèle (appels, jetons, durée)", "Model cost (calls, tokens, time)",
+                         "كلفة النموذج (الطلبات، الرموز، المدة)"),
+    "tool_motif_refus": ("Prise en compte du motif de refus de l'expert", "Taking the expert's rejection reason into account",
+                         "أخذ سبب رفض الخبير بعين الاعتبار"),
+    "tool_refus_expert": ("Prise en compte du motif de refus de l'expert", "Taking the expert's rejection reason into account",
+                          "أخذ سبب رفض الخبير بعين الاعتبار"),
+    "tool_refus_precedent": ("Prise en compte du motif de refus de l'expert",
+                             "Taking the expert's rejection reason into account", "أخذ سبب رفض الخبير بعين الاعتبار"),
+    "tool_last_rejection": ("Prise en compte du motif de refus de l'expert",
+                            "Taking the expert's rejection reason into account", "أخذ سبب رفض الخبير بعين الاعتبار"),
+    "tool_prise_en_compte_refus": ("Prise en compte du motif de refus de l'expert",
+                                   "Taking the expert's rejection reason into account", "أخذ سبب رفض الخبير بعين الاعتبار"),
+    "tool_confirm_version": ("Version de facture confirmée par le cabinet", "Invoice version confirmed by the firm",
+                             "نسخة الفاتورة أكدها المكتب"),
     "tool_other": ("Outil « {tool} »", "Tool “{tool}”", "أداة « {tool} »"),
 
     # ---- Totals and documents list
@@ -475,6 +554,7 @@ _UPLOAD_ERRORS: dict[str, tuple[str, str]] = {
         ("Extension not allowed. Accepted: PDF, PNG, JPEG, CSV, XLSX.", "امتداد غير مسموح. الصيغ المقبولة: PDF، PNG، JPEG، CSV، XLSX."),
     "Dossier clôturé": ("File closed", "الملف مغلق"),
     "Analyse déjà en cours": ("Analysis already running", "التحليل قيد التنفيذ بالفعل"),
+    "Un motif de refus est obligatoire": ("A reason for rejecting is required", "سبب الرفض إلزامي"),
     "Analyse en cours : attendez la fin": ("Analysis running: wait for it to finish",
                                            "التحليل قيد التنفيذ: انتظر انتهاءه"),
     "Analyse en cours : attendez la fin.": ("Analysis running: wait for it to finish.",
@@ -492,11 +572,26 @@ def t(key: str, lang: str = "fr", **kw) -> str:
     return text.format(**kw) if kw else text
 
 
+# Messages with a number inside (limits come from settings): pattern -> (en, ar) with {n}
+_UPLOAD_ERRORS_N: list[tuple[re.Pattern, tuple[str, str]]] = [
+    (re.compile(r"^Fichier trop volumineux \(max (\d+) Mo\)\.$"),
+     ("File too large (max {n} MB).", "الملف كبير جدا (الحد الأقصى {n} م.ب).")),
+    (re.compile(r"^PDF trop long \(max (\d+) pages\)\.$"),
+     ("PDF too long (max {n} pages).", "ملف PDF طويل جدا (الحد الأقصى {n} صفحة).")),
+]
+
+
 def upload_error(message: str, lang: str = "fr") -> str:
-    tr = _UPLOAD_ERRORS.get(message)
-    if not tr or lang == "fr":
+    if lang == "fr":
         return message
-    return tr[0] if lang == "en" else tr[1]
+    tr = _UPLOAD_ERRORS.get(message)
+    if tr:
+        return tr[0] if lang == "en" else tr[1]
+    for pattern, (en, ar) in _UPLOAD_ERRORS_N:
+        m = pattern.match(message)
+        if m:
+            return (en if lang == "en" else ar).format(n=m.group(1))
+    return message
 
 
 def intent_label(intent: str | None, lang: str = "fr") -> str:

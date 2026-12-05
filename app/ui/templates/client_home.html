@@ -40,7 +40,7 @@
     <h2 id="t-inbox">✉ {{ t('inbox', lang) }}</h2>
     {% for m in inbox %}
       <article class="mail">
-        <div class="mail-head"><strong dir="auto">{{ m.subject }}</strong><span class="small muted num">{{ m.created_at.strftime('%d/%m/%Y %H:%M') }}</span></div>
+        <div class="mail-head"><strong dir="auto">{{ m.subject }}</strong><span class="small muted num">{{ (m.created_at|local).strftime('%d/%m/%Y %H:%M') }}</span></div>
         <div dir="auto">{{ m.body }}</div>
         <a class="small" href="/client/cases/{{ m.case_id }}">→ {{ t('case_no', lang, id=m.case_id) }} · {{ t('add_files', lang) }}</a>
       </article>

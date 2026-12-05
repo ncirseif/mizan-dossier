@@ -335,3 +335,23 @@ li.hl-journal_open { border-inline-start: 4px solid var(--warn); padding-inline-
 .diff .ins { background: var(--ok-bg); color: var(--ok); }
 .diff .del { background: var(--bad-bg); color: var(--bad); }
 .prio-why { color: var(--bad); font-weight: 700; margin-top: .2rem; }
+
+/* ---------- v1.7: two versions side by side, the firm confirms the one kept ---------- */
+.version-todo { border-top-color: var(--warn); }
+.vdiff th[scope="row"] { text-align: start; font-weight: 600; }
+.vdiff thead .docname { display: block; font-weight: 400; overflow-wrap: anywhere; }
+.vdiff mark { background: #ffe58a; color: inherit; padding: 0 .2rem; border-radius: 3px; }
+.vdiff .vchg { color: var(--bad); font-weight: 700; white-space: nowrap; }
+.vpreviews { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; margin-top: 1rem; }
+.vpreview { margin: 0; }
+.vpreview .vframe { height: 50vh; margin-top: .4rem; }
+.vpreview-old iframe, .vpreview-old img { opacity: .55; filter: grayscale(1); }
+.vconfirm { margin-top: 1rem; padding: .8rem; border: 2px solid var(--warn); border-radius: 8px; background: var(--warn-bg); }
+.vconfirm input[type="text"] { width: 100%; box-sizing: border-box; }
+.cons-to_confirm { background: var(--warn-bg); color: #6b3f00; }
+.vlink { display: inline-block; margin-top: .2rem; font-weight: 700; }
+.btn-sm { min-height: 32px; padding: .2rem .6rem; font-size: .9rem; }
+.hl-rejection { color: var(--info); background: #eaf2ff; }
+li.hl-rejection { border-inline-start: 4px solid var(--info); padding-inline-start: .5rem; }
+.rejected-why { margin: .3rem 0; }
+@media (max-width: 800px) { .vpreviews { grid-template-columns: 1fr; } }

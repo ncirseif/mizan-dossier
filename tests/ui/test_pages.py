@@ -91,7 +91,7 @@ def test_review_line_selection_missing_document(clients, db, seeded):
 def test_version_diff_and_stale_proposal(clients, db, seeded):
     case = build_demo_case(db, seeded["users"]["sami"], stage=2)
     html = clients["expert"][0].get(f"/cabinet/cases/{case.id}").text
-    assert "Nouvelle version d" in html and "Écart résolu" in html
+    assert "Deux versions de la même facture" in html and "Écart résolu" in html
     assert "696,000" in html and "596,000" in html
     assert "Le dossier a changé depuis cette proposition" in html  # the old reminder is shown struck through
     assert "3</span>" in html and "paiements justifiés sur" in html
@@ -123,7 +123,7 @@ def test_reject_requires_reason_and_stale_is_explained(clients, db, seeded):
     tok = _form_token(html)
     r = expert.post(f"/cabinet/cases/{case.id}/proposals/{pid}",
                     data={"csrf_token": tok, "seen_content_hash": h, "action": "reject", "reason": ""})
-    assert "motif de refus est obligatoire" in r.text
+    assert "Indiquez le motif du refus (obligatoire)" in r.text
     # the client adds a document: the draft the accountant is looking at becomes stale
     sami, cs = clients["sami"]
     sami.post(f"/api/cases/{case.id}/documents", files={"files": ("n.pdf", PDF, "application/pdf")},
@@ -291,6 +291,8 @@ def test_live_trace_while_analyzing(clients, db, seeded):
     assert "Écart trouvé : 100,000 TND" in live and "Étape suivante en cours" in live
     assert live.index("Lecture des pièces reçues") < live.index("Lecture de la facture")  # arrival order
     assert 'data-autorefresh="1"' in html and '<meta http-equiv="refresh"' in html
+    # new revision, nothing matched yet: « … », never a false « 0 paiement justifié »
+    assert 'giant num none" aria-hidden="true">…</span>' in html
 
 
 @pytest.mark.parametrize("tool", ["read_documents", "classify_scope", "extract_invoice", "resolve_versions",
@@ -560,3 +562,263 @@ def test_live_trace_shows_only_the_run_in_progress(clients, db, seeded):
     live = html[html.index('class="live-trace"'):]
     live = live[:live.index("</ol>")]
     assert "étape 82" in live and "étape 83" in live and "étape 81" not in live
+
+
+# ---- v1.7: version to confirm, rejection -> new proposal, export check, F9, client AR/EN, upload errors -----
+def _two_active_versions(db, seeded):
+    """Stage 1 + A-103-R received, both versions still active: the firm has to confirm the one kept."""
+    from tests.ui.demo_data import INVOICES, _fields, _upload
+    sami = seeded["users"]["sami"]
+    case = build_demo_case(db, sami)
+    new = _upload(db, sami, case, INVOICES["A-103-R"]["file"])
+    db.refresh(case)
+    _fields(db, case, new.id, "A-103-R")
+    db.commit()
+    from app.core.models import Document
+    old = db.query(Document).filter(Document.case_id == case.id, Document.original_name.like("%A-103_Cap%")).one()
+    return case, old, new
+
+
+def test_versions_side_by_side_with_differences_and_confirm_button(clients, db, seeded):
+    case, old, new = _two_active_versions(db, seeded)
+    html = clients["expert"][0].get(f"/cabinet/cases/{case.id}").text
+    card = html[html.index(f'id="version-{new.id}"'):]
+    card = card[:card.index("</section>")]
+    assert "À vérifier — rectificatif à confirmer" in card and "Rien n&#39;est demandé au client" in card
+    # field by field: TTC and net payable changed (highlighted), HT unchanged
+    assert re.search(r"TTC hors timbre.*<s>695,000</s>.*<mark>595,000</mark>", card, re.S)
+    assert re.search(r"Net à payer.*<s>696,000</s>.*<mark>596,000</mark>", card, re.S)
+    assert re.search(r"Total HT</th>\s*<td class=\"amount\">500,000</td>", card) and "= inchangé" in card
+    # both PDFs previewed, and the button names the version kept
+    assert f"/documents/{old.id}/preview" in card and f"/documents/{new.id}/preview" in card
+    assert "Confirmer A-103-R comme version retenue" in card and 'name="reason" required minlength="3"' in card
+
+
+def test_confirm_version_calls_b_with_reason_then_restarts(clients, db, seeded, monkeypatch):
+    from app.core.models import DocStatus
+    from app.dossiers import service
+    case, old, new = _two_active_versions(db, seeded)
+    expert = clients["expert"][0]
+    url = f"/cabinet/cases/{case.id}/documents/{new.id}/confirm-version"
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    r = expert.post(url, data={"csrf_token": _form_token(html), "reason": "Rectificatif du fournisseur"})
+    assert "pas encore disponible" in r.text                     # B's function not merged: nothing happens
+    calls = []
+
+    def confirm(db_, user, case_, keep_doc_id, reason):
+        calls.append((keep_doc_id, reason))
+        o = db_.get(type(old), old.id)
+        o.status, o.status_reason = DocStatus.SUPERSEDED, f"Remplacée par décision du cabinet : {reason}"
+        case_.revision += 1
+    monkeypatch.setattr(service, "confirm_version", confirm, raising=False)
+    jobs = _no_agent(monkeypatch)
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    assert expert.post(url, data={"csrf_token": _form_token(html), "reason": ""}).status_code == 200 and not calls
+    assert clients["sami"][0].post(url, data={"csrf_token": _form_token(html), "reason": "abc"}).status_code == 403
+    r = expert.post(url, data={"csrf_token": _form_token(html), "reason": "Rectificatif du fournisseur"})
+    db.refresh(case)
+    assert calls == [(new.id, "Rectificatif du fournisseur")] and jobs == [(case.id, case.revision)]
+    assert "Version retenue : Facture_A-103-R_Cap_rectificative.pdf" in r.text and "Analyse relancée" in r.text
+    card = r.text[r.text.index(f'id="version-{new.id}"'):]
+    assert "<s>Facture_A-103_Cap.pdf</s> — remplacée par décision du cabinet" in card     # old stays visible
+    assert "Confirmer A-103-R" not in card
+
+
+def test_confirm_version_of_another_case_is_404(clients, db, seeded, monkeypatch):
+    from app.dossiers import service
+    case, _old, new = _two_active_versions(db, seeded)
+    other = build_demo_case(db, seeded["users"]["leila"])
+    monkeypatch.setattr(service, "confirm_version", lambda *a: None, raising=False)
+    expert = clients["expert"][0]
+    html = expert.get(f"/cabinet/cases/{other.id}").text
+    r = expert.post(f"/cabinet/cases/{other.id}/documents/{new.id}/confirm-version",
+                    data={"csrf_token": _form_token(html), "reason": "abcd"})
+    assert r.status_code == 404
+
+
+def test_reject_with_reason_prepares_new_proposal_and_client_inbox_stays_empty(clients, db, seeded, monkeypatch):
+    from app.core.models import Message
+    case = build_demo_case(db, seeded["users"]["sami"])
+    expert = clients["expert"][0]
+    jobs = _no_agent(monkeypatch)
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    pid = re.search(r'/proposals/(\d+)"', html).group(1)
+    h = re.search(r'name="seen_content_hash" value="([0-9a-f]+)"', html).group(1)
+    r = expert.post(f"/cabinet/cases/{case.id}/proposals/{pid}",
+                    data={"csrf_token": _form_token(html), "seen_content_hash": h, "action": "reject",
+                          "reason": "Trop long, une phrase d'intro suffit"})
+    assert "Refusée — aucun envoi au client. Nouvelle proposition en préparation" in r.text
+    db.refresh(case)
+    assert jobs == [(case.id, case.revision)] and case.status == "analyzing"
+    assert db.query(Message).filter_by(case_id=case.id).count() == 0
+    assert "Aucun message" in clients["sami"][0].get(f"/client/cases/{case.id}").text
+    assert "Motif du refus : « <span dir=\"auto\">Trop long, une phrase d&#39;intro suffit</span> »" in r.text
+
+
+def test_new_proposal_after_rejection_shows_reason_and_trace_step(clients, db, seeded):
+    from app.core.models import AgentStep, CaseStatus
+    from app.core.contracts import DecisionIn
+    from app.dossiers import service
+    case = build_demo_case(db, seeded["users"]["sami"])
+    expert_user = seeded["users"]["expert"]
+    p = [x for x in service.build_case_view(db, expert_user, case).proposals if x.status == "pending"][0]
+    service.decide(db, expert_user, case, p.id, DecisionIn(action="reject", seen_content_hash=p.content_hash,
+                                                            reason="Trop long"))
+    db.add(AgentStep(case_id=case.id, revision=case.revision, step_no=40, tool="motif_refus", input_json="{}",
+                     output_summary="L'expert a refusé la proposition précédente : « Trop long »"))
+    service.create_proposal(db, case, "reminder", "Pièces manquantes — novembre 2026", "Bonjour,\nCourt.",
+                            revision=case.revision)
+    case.status = CaseStatus.WAITING_VALIDATION
+    db.commit()
+    html = clients["expert"][0].get(f"/cabinet/cases/{case.id}").text
+    prop = html[html.index('id="proposal"'):html.index('id="t-trace"')]
+    assert prop.count('name="seen_content_hash"') == 2          # one new pending proposal (approve + reject forms)
+    assert "Refusée, révision" in prop and "Motif du refus : « <span dir=\"auto\">Trop long</span> »" in prop
+    trace = html[html.index('id="t-trace"'):]
+    assert "↩ Motif du refus pris en compte" in trace and "Prise en compte du motif de refus" in trace
+
+
+def test_verify_export_reads_back_the_file(clients, db, seeded, monkeypatch):
+    from app.dossiers import export as export_mod
+    case = build_demo_case(db, seeded["users"]["sami"])
+    expert = clients["expert"][0]
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    expert.post(f"/cabinet/cases/{case.id}/export", data={"csrf_token": _form_token(html)})
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    pid = re.findall(r'/proposals/(\d+)"', html)[0]
+    form = html[html.index(f"/proposals/{pid}\""):]
+    h = re.search(r'name="seen_content_hash" value="([0-9a-f]+)"', form).group(1)
+    r = expert.post(f"/cabinet/cases/{case.id}/proposals/{pid}",
+                    data={"csrf_token": _form_token(html), "seen_content_hash": h, "action": "approve"})
+    url = re.search(r'href="(/cabinet/cases/\d+/exports/\d+/verify)"', r.text).group(1)
+    assert "Vérifier l&#39;export" in r.text or "Vérifier l'export" in r.text
+    r = expert.get(url)
+    flash = re.search(r'<div class="flash ([a-z]+)"[^>]*>(.*?)</div>', r.text, re.S)
+    assert flash.group(1) == "ok" and re.search(r"1 ligne\(s\) relue\(s\) · total payé 1.191,000 TND", flash.group(2))
+    assert flash.group(2).count("✓") == 1
+    assert re.search(r'class="state state-ok small export-check" role="status">✓ Export vérifié : 1 ligne', r.text)
+    # B's verify_export when merged: its problems are listed
+    monkeypatch.setattr(export_mod, "verify_export", lambda db_, case_, eid: {
+        "lines": 2, "totals": {"total_payable": 1430000}, "ok": False,
+        "problems": ["ligne 3 : net_a_payer absent"]}, raising=False)
+    r = expert.get(url)
+    assert "Export à revoir (2 ligne(s) relue(s)) : ligne 3 : net_a_payer absent" in r.text
+    assert clients["sami"][0].get(url, follow_redirects=False).status_code == 403
+
+
+def test_sent_data_shows_accents_and_stays_escaped(clients, monkeypatch):
+    from app.agent import llm
+    monkeypatch.setattr(llm, "OUTGOING", [{"ts": "23:59:00", "case_id": 1,
+                                           "payload": {"text": "Écart réglé <script>x</script>"}}])
+    html = clients["expert"][0].get("/cabinet/sent-data").text
+    assert "Écart réglé &lt;script&gt;x&lt;/script&gt;" in html and "\\u00c9" not in html and "<script>x" not in html
+
+
+def test_f9_journal_cell_shows_the_calculation(clients, db, seeded, monkeypatch):
+    case = build_demo_case(db, seeded["users"]["sami"])
+    _with_journal(monkeypatch, [JOURNAL_CAP], journal_open=1)
+    html = clients["expert"][0].get(f"/cabinet/cases/{case.id}?journal=901").text
+    proof = html[html.index('id="proof"'):]
+    assert re.search(r"Journal <span dir=\"ltr\">D4</span> <bdi>696,000</bdi>\s*≠ Débit banque <bdi>596,000</bdi>"
+                     r" · Net à payer \(facture\) <bdi>696,000</bdi>", proof)
+
+
+def test_f9_each_anomaly_leads_to_its_proof_and_calculation(clients, db, seeded, monkeypatch):
+    from app.core.models import BankLine
+    case = build_demo_case(db, seeded["users"]["sami"])
+    expert = clients["expert"][0]
+    cap = db.query(BankLine).filter_by(case_id=case.id, label="VIR CAP SERVICES").one()
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    assert f'href="?line={cap.id}#proof"' in html                         # the conflict row is a link
+    proof = expert.get(f"/cabinet/cases/{case.id}?line={cap.id}").text
+    proof = proof[proof.index('id="proof"'):]
+    assert "500,000 + 95,000 = 595,000 ≠ 695,000" in proof                 # A-103 addition
+    assert "Net à payer <bdi>696,000</bdi> ≠ Débit bancaire <bdi>596,000</bdi>" in proof or \
+        re.search(r"<bdi>696,000</bdi> ≠ .*<bdi>596,000</bdi>", proof)      # debit vs net payable
+    assert "p.1 — « TTC hors timbre 695,000 TND »" in proof                 # page + zone quoted
+
+
+def test_f9_photo_typed_by_the_firm_shows_its_calculation(clients, db, seeded, monkeypatch):
+    from app.core.models import CheckResult as Check
+    case, photo = _photo_case(db, seeded)
+    _no_agent(monkeypatch)
+    expert = clients["expert"][0]
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    assert f'href="?doc={photo.id}#proof">Voir la preuve et le calcul' in html
+    expert.post(f"/cabinet/cases/{case.id}/documents/{photo.id}/photo-fields",
+                data={"csrf_token": _form_token(html), **PHOTO_VALUES, "reason": "Lu sur la photo"})
+    db.add(Check(case_id=case.id, document_id=photo.id, code="TTC_EQUALS_HT_PLUS_VAT", ok=True, expected="238,000",
+                 observed="238,000", message="TTC = HT + TVA", revision=case.revision + 9))
+    db.commit()
+    db.refresh(case)
+    db.query(Check).filter_by(document_id=photo.id).update({"revision": case.revision})
+    db.commit()
+    proof = expert.get(f"/cabinet/cases/{case.id}?doc={photo.id}").text
+    proof = proof[proof.index('id="proof"'):]
+    assert "200,000 + 38,000 = 238,000" in proof and "✎" in proof and "preview" in proof
+
+
+@pytest.mark.parametrize("who,lang,words", [("leila", "ar", ["ملفاتي", "إرسال", "لا توجد رسائل"]),
+                                            ("sami", "en", ["My files", "Send", "No message"])])
+def test_client_portal_in_arabic_and_english(clients, db, seeded, who, lang, words):
+    from app.core.contracts import DecisionIn
+    from app.dossiers import service
+    c = clients[who][0]
+    home = c.get(f"/client?lang={lang}").text
+    assert f'lang="{lang}"' in home and ('dir="rtl"' in home) == (lang == "ar")
+    assert all(w in home for w in words[:2]), lang
+    r = c.post("/client/cases", data={"csrf_token": _form_token(home), "request_text": "x", "period": "2026-11"},
+               files=[("files", ("vide.pdf", b"", "application/pdf"))])
+    assert ("ملف فارغ" if lang == "ar" else "Empty file") in r.text            # readable error, translated
+    case = build_demo_case(db, seeded["users"][who])
+    expert = seeded["users"]["expert"]
+    p = [x for x in service.build_case_view(db, expert, case).proposals if x.status == "pending"][0]
+    service.decide(db, expert, case, p.id, DecisionIn(action="approve", seen_content_hash=p.content_hash))
+    page = c.get(f"/client/cases/{case.id}").text
+    assert 'aria-current="step"' in page and "Pièces manquantes — novembre 2026" in page   # progress + message
+    assert TEXTS["st_waiting_documents"][lang] in page
+
+
+def test_upload_errors_too_big_wrong_type_empty(clients, monkeypatch):
+    from app.core.config import settings
+    big = PDF + b"0" * settings.max_upload_bytes
+    mb = settings.max_upload_bytes // (1024 * 1024)
+    sami = clients["sami"][0]
+    tok = _form_token(sami.get("/client").text)
+    r = sami.post("/client/cases", data={"csrf_token": tok, "request_text": "Novembre", "period": "2026-11"},
+                  files=[("files", ("gros.pdf", big, "application/pdf")),
+                         ("files", ("setup.pdf", b"MZ\x90\x00\x03 exe renamed", "application/pdf")),
+                         ("files", ("vide.pdf", b"", "application/pdf"))])
+    text = re.sub(r"\s+", " ", r.text)
+    assert f"« gros.pdf » refusé : Fichier trop volumineux (max {mb} Mo)." in text
+    assert "« setup.pdf » refusé : Type de fichier non pris en charge" in text
+    assert "« vide.pdf » refusé : Fichier vide." in text
+    tok = _form_token(r.text)
+    r = sami.post("/client/cases?lang=en", data={"csrf_token": tok, "request_text": "x", "period": ""},
+                  files=[("files", ("gros.pdf", big, "application/pdf"))])
+    assert f"File too large (max {mb} MB)." in r.text
+
+
+def test_rules_completed_banner_instead_of_ai_unavailable(clients, db, seeded, monkeypatch):
+    from app.core.models import AgentStep
+    from app.dossiers import service
+    case = build_demo_case(db, seeded["users"]["sami"])
+    for n, tool in ((50, "read_documents"), (51, "complete_par_regle")):
+        db.add(AgentStep(case_id=case.id, revision=case.revision, step_no=n, tool=tool, input_json="{}",
+                         output_summary="ok"))
+    db.commit()
+    real_view = service.build_case_view
+
+    def view(*a, **kw):
+        v = real_view(*a, **kw)
+        v.case.llm_used = False
+        return v
+    monkeypatch.setattr(service, "build_case_view", view)
+    html = clients["expert"][0].get(f"/cabinet/cases/{case.id}").text
+    assert "Complété par les règles du cabinet" in html and "IA indisponible" not in html
+
+
+def test_v17_step_names_translated():
+    assert tool_label("attente_cabinet", "fr").startswith("En attente d'une action du cabinet")
+    assert tool_label("cout_modele", "fr").startswith("Coût du modèle")
+    assert tool_label("motif_refus", "ar") and "Tool" not in tool_label("motif_refus", "en")

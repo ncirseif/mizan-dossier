@@ -5,6 +5,9 @@ Baseline written by A; D builds the final screens (see team/TASK-D-UI.md and doc
 """
 from __future__ import annotations
 
+import csv
+import io
+import json
 from datetime import date
 from pathlib import Path
 
@@ -18,7 +21,7 @@ from app.core.audit import log_event, verify_chain
 from app.core.config import settings
 from app.core.contracts import DecisionIn
 from app.core.db import get_db
-from app.core.models import Document, Event, Export, ExtractedField, ProposalKind, Role, User
+from app.core.models import Decision, Document, Event, Export, ExtractedField, Proposal, ProposalKind, Role, User
 from app.core.money import AmountFormatError, format_tnd, parse_tnd
 from app.core.security import (
     actor_of,
@@ -30,12 +33,25 @@ from app.core.security import (
 from app.core.storage import UploadRejected
 from app.dossiers import checks, service
 from app.ui.i18n import intent_label, t, tool_label, upload_error
-from app.ui.review import MONEY_FIELDS, PHOTO_FIELDS, build_review, client_doc_state
+from app.ui.review import MONEY_FIELDS, PHOTO_FIELDS, _local, apply_comparison, build_review, client_doc_state
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.globals.update(format_tnd=format_tnd, t=t, tool_label=tool_label, intent_label=intent_label,
                              client_doc_state=client_doc_state)
+# Readable JSON (accents as letters, not \u00e9); the result is still HTML-escaped by Jinja's autoescape
+templates.env.filters["local"] = _local   # UTC in the database -> local time on screen
+templates.env.filters["pretty_json"] = lambda v: json.dumps(v, ensure_ascii=False, indent=2, default=str)
+
+
+def _b(name: str):
+    """A function B announced (REQUESTS-B.md) and may not have merged yet: None until it exists."""
+    from app.dossiers import export as export_mod
+    for mod in (service, checks, export_mod):
+        fn = getattr(mod, name, None)
+        if callable(fn):
+            return fn
+    return None
 
 CLIENT_STEPS = ["received", "waiting_validation", "waiting_documents", "done"]
 
@@ -57,9 +73,10 @@ def render(request: Request, name: str, user: User | None, **ctx) -> HTMLRespons
         "csrf": csrf_token(request), "flashes": flashes, **ctx})
 
 
-def flash(request: Request, kind: str, text: str) -> None:
-    """Queue a message for the next page (several messages can stack, e.g. one per refused file)."""
-    request.session["flash"] = [*(request.session.get("flash") or []), {"kind": kind, "text": text}]
+def flash(request: Request, kind: str, text: str, **where) -> None:
+    """Queue a message for the next page (several messages can stack, e.g. one per refused file).
+    `where` (e.g. export_id=3) also shows it next to the thing it is about, where the page scrolls to."""
+    request.session["flash"] = [*(request.session.get("flash") or []), {"kind": kind, "text": text, **where}]
 
 
 def need(user: User | None, role: str | None = None) -> User:
@@ -171,8 +188,17 @@ def cabinet_case(case_id: int, request: Request, user: User | None = Depends(cur
     case = load_case_for(user, case_id, db)
     view = service.build_case_view(db, user, case)
     review = build_review(view, _int_param(request, "line"), _int_param(request, "doc"), _int_param(request, "journal"))
+    compare = _b("compare_versions")
+    for v in review.versions if compare else []:
+        try:
+            apply_comparison(v, compare(db, case, v.old.id, v.new.id), MONEY_FIELDS, format_tnd)
+        except Exception:  # noqa: BLE001 — display only: keep the fields read on each version
+            db.rollback()
     exports = list(db.execute(select(Export).where(Export.case_id == case.id).order_by(Export.id.desc())).scalars())
-    return render(request, "cabinet_case.html", user, view=view, r=review, exports=exports)
+    rejected = dict(db.execute(select(Decision.proposal_id, Decision.reason).join(Proposal, Proposal.id == Decision.proposal_id)
+                               .where(Proposal.case_id == case.id, Decision.action == "reject")).all())
+    return render(request, "cabinet_case.html", user, view=view, r=review, exports=exports,
+                  reject_reasons=rejected, can_confirm=_b("confirm_version") is not None)
 
 
 def _int_param(request: Request, name: str) -> int | None:
@@ -195,20 +221,31 @@ def cabinet_analyze(case_id: int, request: Request, background: BackgroundTasks,
 
 
 @router.post("/cabinet/cases/{case_id}/proposals/{proposal_id}", dependencies=[Depends(csrf_protect)])
-def cabinet_decide(case_id: int, proposal_id: int, request: Request, action: str = Form(...),
+def cabinet_decide(case_id: int, proposal_id: int, request: Request, background: BackgroundTasks,
+                   action: str = Form(...),
                    seen_content_hash: str = Form(...), subject: str | None = Form(None),
                    body: str | None = Form(None), reason: str | None = Form(None),
                    user: User | None = Depends(current_user_optional), db: Session = Depends(get_db)):
     user = need(user, Role.ACCOUNTANT)
     case = load_case_for(user, case_id, db)
+    lang = _lang(request, user)
+    if action == "reject" and len((reason or "").strip()) < 3:
+        flash(request, "error", t("fl_reject_need_reason", lang))
+        return RedirectResponse(f"/cabinet/cases/{case_id}#proposal", status_code=303)
+    prop = db.get(Proposal, proposal_id)
+    kind = prop.kind if prop is not None and prop.case_id == case.id else None
     try:
         out = service.decide(db, user, case, proposal_id,
                              DecisionIn(action=action, seen_content_hash=seen_content_hash,
                                         subject=subject, body=body, reason=reason))
-        lang = _lang(request, user)
-        flash(request, "ok", t("fl_rejected", lang) if action == "reject" else
-              t("fl_sent", lang) if out.message_id else t("fl_export_ready", lang) if out.export_id
-              else t("fl_decided", lang))
+        if action == "reject":
+            # nothing reached the client; the agent drafts a new proposal that reads the reason (B / C)
+            again = kind != ProposalKind.EXPORT and _restart_analysis(request, db, user, case, background,
+                                                                       announce=False)
+            flash(request, "ok", t("fl_rejected_new" if again else "fl_rejected", lang))
+        else:
+            flash(request, "ok", t("fl_sent", lang) if out.message_id else t("fl_export_ready", lang)
+                  if out.export_id else t("fl_decided", lang))
     except HTTPException as e:
         db.refresh(case)
         if e.status_code == 409 and (case.status == "analyzing" or "en cours" in str(e.detail).lower()):
@@ -218,7 +255,7 @@ def cabinet_decide(case_id: int, proposal_id: int, request: Request, action: str
             # stale or already decided: say it in the firm's words, nothing was sent
             flash(request, "stale", t("stale_text", _lang(request, user)))
         else:
-            flash(request, "error", str(e.detail))
+            flash(request, "error", upload_error(str(e.detail), lang))
     return RedirectResponse(f"/cabinet/cases/{case_id}", status_code=303)
 
 
@@ -236,15 +273,22 @@ def cabinet_correct_field(case_id: int, field_id: int, request: Request, value: 
     return RedirectResponse(f"/cabinet/cases/{case_id}", status_code=303)
 
 
-def _restart_analysis(request: Request, db: Session, user: User, case, background: BackgroundTasks) -> None:
-    """After a correction by the firm: analyse again at once, so the screen never stays on stale counters."""
+def _restart_analysis(request: Request, db: Session, user: User, case, background: BackgroundTasks,
+                      announce: bool = True) -> bool:
+    """After a decision or correction by the firm: analyse again at once, so the screen never stays on stale
+    counters. Callers refuse to act while an analysis runs, so 'analyzing' here means B's service already
+    marked the case (its new revision): only the job is started. False = not restarted (e.g. closed case)."""
     db.refresh(case)
     try:
-        rev = service.mark_analyzing(db, user, case)
+        rev = case.revision if case.status == "analyzing" else service.mark_analyzing(db, user, case)
         background.add_task(service.run_analysis_job, case.id, rev)
-        flash(request, "ok", t("fl_analysis_restarted", _lang(request, user)))
+        if announce:
+            flash(request, "ok", t("fl_analysis_restarted", _lang(request, user)))
+        return True
     except service.Conflict as e:
-        flash(request, "error", upload_error(str(e.detail), _lang(request, user)))
+        if announce:
+            flash(request, "error", upload_error(str(e.detail), _lang(request, user)))
+        return False
 
 
 @router.post("/cabinet/cases/{case_id}/documents/{doc_id}/photo-fields", dependencies=[Depends(csrf_protect)])
@@ -335,6 +379,9 @@ def cabinet_correct_journal(case_id: int, line_id: int, request: Request, backgr
     user = need(user, Role.ACCOUNTANT)
     case = load_case_for(user, case_id, db)
     lang = _lang(request, user)
+    if case.status == "analyzing":
+        flash(request, "error", t("fl_wait_analysis", lang))
+        return RedirectResponse(f"/cabinet/cases/{case_id}?journal={line_id}#proof", status_code=303)
     if not amount.strip() or len(reason.strip()) < 3:
         flash(request, "error", t("fl_journal_need_reason", lang))
         return RedirectResponse(f"/cabinet/cases/{case_id}?journal={line_id}#proof", status_code=303)
@@ -353,6 +400,94 @@ def cabinet_correct_journal(case_id: int, line_id: int, request: Request, backgr
         db.rollback()
         flash(request, "error", str(getattr(e, "detail", e)))
     return RedirectResponse(f"/cabinet/cases/{case_id}?journal={line_id}#proof", status_code=303)
+
+
+@router.post("/cabinet/cases/{case_id}/documents/{doc_id}/confirm-version", dependencies=[Depends(csrf_protect)])
+def cabinet_confirm_version(case_id: int, doc_id: int, request: Request, background: BackgroundTasks,
+                            reason: str = Form(""), user: User | None = Depends(current_user_optional),
+                            db: Session = Depends(get_db)):
+    """The firm says which invoice version is kept (cahier §2). B's confirm_version: the other one becomes
+    superseded (never deleted), revision +1, audited. Then the analysis restarts."""
+    user = need(user, Role.ACCOUNTANT)
+    case = load_case_for(user, case_id, db)
+    lang = _lang(request, user)
+    back = RedirectResponse(f"/cabinet/cases/{case_id}#version-{doc_id}", status_code=303)
+    doc = db.get(Document, doc_id)
+    if doc is None or doc.case_id != case.id:
+        raise HTTPException(status_code=404, detail="Pièce introuvable")
+    if case.status == "analyzing":
+        flash(request, "error", t("fl_wait_analysis", lang))
+        return back
+    if len(reason.strip()) < 3:
+        flash(request, "error", t("fl_version_need_reason", lang))
+        return back
+    confirm = _b("confirm_version")
+    if confirm is None:   # B's function not merged yet
+        flash(request, "error", t("fl_version_unavailable", lang))
+        return back
+    try:
+        confirm(db, user, case, doc.id, reason.strip())
+        db.commit()
+    except (HTTPException, ValueError) as e:
+        db.rollback()
+        detail = str(getattr(e, "detail", e))
+        flash(request, "stale" if getattr(e, "status_code", 0) == 409 else "error", upload_error(detail, lang))
+        return back
+    flash(request, "ok", t("fl_version_confirmed", lang, name=doc.original_name))
+    _restart_analysis(request, db, user, case, background)
+    return back
+
+
+def _local_verify_export(db: Session, case, exp: Export) -> dict:
+    """Read-only check used until B's verify_export is merged: re-read the CSV really written, count its
+    lines and add up 'net_a_payer', then compare with the retained totals (B's checks.totals)."""
+    problems: list[str] = []
+    path = settings.export_dir / exp.stored_name
+    try:
+        rows = list(csv.DictReader(io.StringIO(path.read_text(encoding="utf-8-sig")), delimiter=";"))
+    except (OSError, UnicodeDecodeError, csv.Error) as e:
+        return {"lines": 0, "totals": {}, "ok": False, "problems": [f"CSV illisible ({type(e).__name__})"]}
+    paid = 0
+    for i, row in enumerate(rows, start=2):
+        try:
+            paid += parse_tnd(row.get("net_a_payer") or "")
+        except AmountFormatError:
+            problems.append(f"ligne {i} : net_a_payer illisible « {row.get('net_a_payer')} »")
+    expected = checks.totals(db, case)
+    want = getattr(expected, "total_payable", None)
+    if want is not None and paid != want:
+        problems.append(f"total relu {format_tnd(paid)} ≠ total retenu {format_tnd(want)}")
+    return {"lines": len(rows), "totals": {"total_payable": paid}, "ok": not problems, "problems": problems}
+
+
+@router.get("/cabinet/cases/{case_id}/exports/{export_id}/verify")
+def cabinet_verify_export(case_id: int, export_id: int, request: Request,
+                          user: User | None = Depends(current_user_optional), db: Session = Depends(get_db)):
+    """« Vérifier l'export » (F11): re-read the generated file and compare it with the retained totals.
+    Read-only (GET): nothing is written except B's own audit event."""
+    user = need(user, Role.ACCOUNTANT)
+    case = load_case_for(user, case_id, db)
+    lang = _lang(request, user)
+    exp = db.get(Export, export_id)
+    if exp is None or exp.case_id != case.id:
+        raise HTTPException(status_code=404, detail="Export introuvable")
+    verify = _b("verify_export")
+    try:
+        res = verify(db, case, exp.id) if verify else _local_verify_export(db, case, exp)
+        db.commit()
+    except (HTTPException, ValueError, OSError) as e:
+        db.rollback()
+        res = {"lines": 0, "totals": {}, "ok": False, "problems": [str(getattr(e, "detail", e))]}
+    res = res if isinstance(res, dict) else dict(res)
+    paid = (res.get("totals") or {}).get("total_payable")
+    paid = format_tnd(paid) if isinstance(paid, int) else (paid or "?")
+    if res.get("ok"):
+        flash(request, "ok", t("fl_export_verified", lang, n=res.get("lines", 0), total=paid), export_id=exp.id)
+    else:
+        flash(request, "error", t("fl_export_problems", lang, n=res.get("lines", 0),
+                                  problems=" · ".join(str(x) for x in res.get("problems") or []) or "?"),
+              export_id=exp.id)
+    return RedirectResponse(f"/cabinet/cases/{case_id}#exports", status_code=303)
 
 
 @router.post("/cabinet/cases/{case_id}/export", dependencies=[Depends(csrf_protect)])

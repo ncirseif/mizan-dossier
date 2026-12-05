@@ -16,7 +16,12 @@
   <div class="hero-main">
     <h1 id="hero-title" class="headline">
       {%- if lang == 'ar' %}<span class="headline-text">{{ t('justified_lead', lang) }}</span>{% endif %}
+      {%- if c.status == 'analyzing' and not view.links %}
+      {#- new revision, nothing matched yet: never show a false « 0 » while the agent works #}
+      <span class="giant num none" aria-hidden="true">…</span><span class="sr-only">{{ t('analyzing_title', lang) }}</span>
+      {%- else %}
       <span class="giant num {{ 'none' if not k.bank_lines_in_scope else ('ok' if k.justified == k.bank_lines_in_scope else '') }}">{{ k.justified }}</span>
+      {%- endif %}
       <span class="headline-text">{{ t('justified_of_1' if k.justified <= 1 else 'justified_of_n', lang) }}</span>
       <span class="giant num">{{ k.bank_lines_in_scope }}</span>
     </h1>
@@ -49,7 +54,8 @@
           {%- for s in r.live[-7:] %}
           <li class="{{ 'last' if loop.last }} {{ 'hl-' ~ s.highlight if s.highlight }}"><span class="tick" aria-hidden="true">{{ '⛔' if s.highlight == 'refused' else '✓' }}</span>
             <span><strong>{{ tool_label(s.tool, lang) }}</strong>{% if s.target %} <span class="target" dir="auto">{{ s.target }}</span>{% endif %}
-              {%- if s.highlight == 'refused' %} <span class="hl hl-refused">⛔ {{ t('hl_refused', lang) }}</span>
+              {%- if s.highlight == 'rejection' %} <span class="hl hl-rejection">↩ {{ t('hl_rejection', lang) }}</span>
+              {%- elif s.highlight == 'refused' %} <span class="hl hl-refused">⛔ {{ t('hl_refused', lang) }}</span>
               {%- elif s.highlight == 'journal_open' %} <span class="hl hl-journal">▦ {{ t('hl_journal_open', lang, j=k.justified, n=k.bank_lines_in_scope) }}</span>{% endif %}
             {%- if s.observation %}<br><span class="small" dir="auto">{{ s.observation }}</span>{% endif %}</span>
             <span class="small muted num">{{ s.time }}</span></li>
@@ -57,6 +63,9 @@
           <li class="next"><span class="spinner spinner-sm" aria-hidden="true"></span> <span>{{ t('live_next', lang) }}</span></li>
         </ol>
         {%- endif %}</div></div>
+  {% elif r.rules_completed %}
+    <div class="state state-info" role="status"><span class="state-icon" aria-hidden="true">⚙</span>
+      <div><strong>{{ t('rules_done_title', lang) }}</strong><br>{{ t('rules_done_text', lang) }}</div></div>
   {% elif c.llm_used == false %}
     <div class="state state-bad" role="alert"><span class="state-icon" aria-hidden="true">⚠</span>
       <div><strong>{{ t('ai_down_title', lang) }}</strong>{% if c.status_reason %} — {{ c.status_reason }}{% endif %}<br>{{ t('ai_down_text', lang) }}</div></div>
@@ -100,6 +109,8 @@
               {% else %}<span class="muted">—</span>{% endfor %}</td>
             <td>{% if row.doc %}<span class="docname">{{ row.doc.original_name|e|replace('_', '_<wbr>'|safe) }}</span>{% elif lk %}<span class="muted">— {{ t('no_doc', lang) }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
             <td>{% if lk %}{{ lk_badge(lk.status) }}<div class="small reason" title="{{ lk.reason }}">{{ lk.reason }}</div>
+                {%- for v in r.versions if v.to_confirm and ((v.link and v.link.bank_line_id == b.id) or (row.doc and row.doc.id in (v.old.id, v.new.id))) %}
+                <a class="small vlink" href="#version-{{ v.new.id }}">⇄ {{ t('version_see', lang) }}</a>{% endfor %}
                 {% else %}<span class="muted small">{{ t('not_analyzed', lang) }}</span>{% endif %}</td>
           </tr>
         {% else %}<tr><td colspan="6" class="empty">{{ t('empty_case', lang) }}</td></tr>{% endfor %}
@@ -134,10 +145,11 @@
     {% for pe in r.photo_entries %}{% set d2 = pe.doc %}
     <section class="card photo-entry" id="photo-{{ d2.id }}" aria-labelledby="pe-{{ d2.id }}">
       <h2 id="pe-{{ d2.id }}">✎ {{ t('photo_entry_title', lang) }} — <span dir="auto">{{ d2.original_name }}</span></h2>
-      <p class="small">{{ t('photo_entry_text', lang) }}{% if d2.status_reason %}<br><span class="muted" dir="auto">{{ d2.status_reason }}</span>{% endif %}</p>
+      <p class="small">{{ t('photo_entry_text', lang) }}{% if d2.status_reason %}<br><span class="muted" dir="auto">{{ d2.status_reason }}</span>{% endif %}
+        · <a href="?doc={{ d2.id }}#proof">{{ t('see_proof', lang) }}</a></p>
       <div class="photo-grid">
         <a class="photo-view" href="/api/cases/{{ c.id }}/documents/{{ d2.id }}/preview" target="_blank" rel="noopener">
-          <img src="/api/cases/{{ c.id }}/documents/{{ d2.id }}/preview" alt="{{ d2.original_name }}"></a>
+          <img data-src="/api/cases/{{ c.id }}/documents/{{ d2.id }}/preview" alt="{{ d2.original_name }}"><noscript><img src="/api/cases/{{ c.id }}/documents/{{ d2.id }}/preview" alt="{{ d2.original_name }}"></noscript></a>
         <form method="post" action="/cabinet/cases/{{ c.id }}/documents/{{ d2.id }}/photo-fields" class="photo-form">
           <input type="hidden" name="csrf_token" value="{{ csrf }}">
           <div class="pf-grid">
@@ -157,22 +169,53 @@
     </section>
     {% endfor %}
 
-    <!-- ===== Versions: rectified invoice replaces the old one ===== -->
+    <!-- ===== Versions: two versions of one invoice, side by side; the firm confirms the one kept ===== -->
     {% for v in r.versions %}
-    <section class="card version" aria-labelledby="v-{{ v.new.id }}">
-      <h2 id="v-{{ v.new.id }}">⇄ {{ t('versions', lang) }}</h2>
-      <p class="small"><s class="muted">{{ v.old.original_name }}</s> → <strong>{{ v.new.original_name }}</strong></p>
-      <div class="table-wrap"><table class="diff">
-        <thead><tr><th scope="col">{{ t('field', lang) }}</th><th scope="col" class="amount">{{ t('old_version', lang) }}</th>
-          <th scope="col" class="amount">{{ t('new_version', lang) }}</th></tr></thead>
+    <section class="card version {{ 'version-todo' if v.to_confirm }}" id="version-{{ v.new.id }}" aria-labelledby="v-{{ v.new.id }}">
+      <h2 id="v-{{ v.new.id }}">⇄ {{ t('versions_compare', lang) }}
+        {% if v.to_confirm %}<span class="badge b-review">{{ t('version_to_confirm', lang) }}</span>{% endif %}</h2>
+      {% if v.to_confirm %}<p class="small">{{ t('version_to_confirm_text', lang) }}</p>{% endif %}
+      <div class="table-wrap"><table class="diff vdiff">
+        <thead><tr><th scope="col">{{ t('field', lang) }}</th>
+          <th scope="col" class="amount">{% if v.replaced %}<s>{{ v.old_label }}</s>{% else %}{{ v.old_label }}{% endif %}
+            <span class="small muted docname">{{ v.old.original_name }}</span></th>
+          <th scope="col" class="amount">{{ v.new_label }} <span class="small muted docname">{{ v.new.original_name }}</span></th>
+          <th scope="col"><span class="sr-only">{{ t('version_changed', lang) }}</span></th></tr></thead>
         <tbody>
         {% for name, old, new, changed in v.rows %}
-          <tr class="{{ 'changed' if changed }}"><td>{{ t('f_' ~ name, lang) }}</td>
+          <tr class="{{ 'changed' if changed }}"><th scope="row">{{ t('f_' ~ name, lang) }}</th>
             <td class="amount">{% if changed %}<s>{{ old }}</s>{% else %}{{ old }}{% endif %}</td>
-            <td class="amount">{{ new }}{% if changed %} <span aria-hidden="true">◀</span>{% endif %}</td></tr>
+            <td class="amount">{% if changed %}<mark>{{ new }}</mark>{% else %}{{ new }}{% endif %}</td>
+            <td class="small {{ 'vchg' if changed else 'muted' }}">{{ ('≠ ' ~ t('version_changed', lang)) if changed else ('= ' ~ t('version_unchanged', lang)) }}</td></tr>
         {% endfor %}
         </tbody>
       </table></div>
+      <div class="vpreviews">
+        {% for d2, kept in ((v.old, not v.replaced and not v.to_confirm), (v.new, true)) %}
+        <figure class="vpreview {{ 'vpreview-old' if v.replaced and d2.id == v.old.id }}">
+          <figcaption class="small">{% if v.replaced and d2.id == v.old.id %}<s>{{ d2.original_name }}</s> — {{ t('version_replaced', lang) if 'cabinet' in (d2.status_reason or '')|lower else t('doc_superseded', lang)|lower }}
+            {%- elif not v.to_confirm and d2.id == v.new.id %}<strong>{{ d2.original_name }}</strong> — {{ t('version_kept', lang) }}
+            {%- else %}<strong>{{ d2.original_name }}</strong>{% endif %}
+            · <a href="/api/cases/{{ c.id }}/documents/{{ d2.id }}/preview" target="_blank" rel="noopener">{{ t('open_doc', lang) }} ↗</a></figcaption>
+          {% if d2.mime == 'application/pdf' %}
+          <iframe class="preview-frame vframe" data-src="/api/cases/{{ c.id }}/documents/{{ d2.id }}/preview#view=FitH" title="{{ d2.original_name }}"></iframe><noscript><iframe class="preview-frame vframe" src="/api/cases/{{ c.id }}/documents/{{ d2.id }}/preview#view=FitH" title="{{ d2.original_name }}"></iframe></noscript>
+          {% elif d2.mime.startswith('image/') %}
+          <img class="preview-img" data-src="/api/cases/{{ c.id }}/documents/{{ d2.id }}/preview" alt="{{ d2.original_name }}"><noscript><img class="preview-img" src="/api/cases/{{ c.id }}/documents/{{ d2.id }}/preview" alt="{{ d2.original_name }}"></noscript>
+          {% endif %}
+          {% if v.replaced and d2.id == v.old.id and d2.status_reason %}<p class="small muted" dir="auto">{{ d2.status_reason }}</p>{% endif %}
+        </figure>
+        {% endfor %}
+      </div>
+      {% if v.to_confirm %}
+      <form method="post" action="/cabinet/cases/{{ c.id }}/documents/{{ v.new.id }}/confirm-version" class="vconfirm">
+        <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <label for="vr{{ v.new.id }}">{{ t('correct_reason', lang) }}</label>
+        <input id="vr{{ v.new.id }}" type="text" name="reason" required minlength="3" dir="auto" autocomplete="off"
+               placeholder="{{ t('version_reason_ph', lang) }}">
+        <div class="actions"><button class="btn btn-ok" type="submit" {{ 'disabled' if c.status == 'analyzing' or not can_confirm }}>✓ {{ t('version_confirm', lang, name=v.new_label) }}</button>
+          {% if not can_confirm %}<span class="small muted">{{ t('fl_version_unavailable', lang) }}</span>{% endif %}</div>
+      </form>
+      {% endif %}
       <p class="consequence cons-{{ v.consequence }}"><strong>{{ t('consequence', lang) }} :</strong>
         {% if v.consequence == 'resolved' %}✓{% elif v.consequence == 'still_conflict' %}≠{% else %}?{% endif %}
         {{ t('cons_' ~ v.consequence, lang) }}</p>
@@ -194,6 +237,7 @@
         {% if ch %}
         <details class="changes" open>
           <summary>{{ t('changed_title', lang, id=ch.previous.id, status=t('ps_' ~ ch.previous.status, lang), rev=ch.previous.revision) }}</summary>
+          {% if reject_reasons.get(ch.previous.id) %}<p class="small rejected-why">{{ t('reject_reason_was', lang) }} : « <span dir="auto">{{ reject_reasons[ch.previous.id] }}</span> »</p>{% endif %}
           {% if ch.added or ch.removed %}
           <ul class="diff" dir="auto">
             {% for ln in ch.removed %}<li class="del"><span aria-hidden="true">−</span> <s>{{ ln }}</s></li>{% endfor %}
@@ -246,13 +290,17 @@
       <h3>{{ t('history', lang) }}</h3>
       <ul class="history">
         {% for p in r.history %}<li><span class="badge b-{{ p.status }}">{{ t('ps_' ~ p.status, lang) }}</span>
-          {{ t('kind_' ~ p.kind, lang) }} · « {{ p.subject }} » · {{ t('revision', lang) }} {{ p.revision }}</li>{% endfor %}
+          {{ t('kind_' ~ p.kind, lang) }} · « {{ p.subject }} » · {{ t('revision', lang) }} {{ p.revision }}
+          {%- if reject_reasons.get(p.id) %}<br><span class="small">{{ t('reject_reason_was', lang) }} : « <span dir="auto">{{ reject_reasons[p.id] }}</span> »</span>{% endif %}</li>{% endfor %}
       </ul>
       {% endif %}
       {% if exports %}
-      <h3>{{ t('exports', lang) }}</h3>
+      <h3 id="exports">{{ t('exports', lang) }}</h3>
       <ul class="history">{% for e in exports %}<li>⇩ {{ e.filename }} · <a href="/api/cases/{{ c.id }}/exports/{{ e.id }}">CSV</a>
-        · <a href="/api/cases/{{ c.id }}/exports/{{ e.id }}?format=xlsx">Excel</a></li>{% endfor %}</ul>
+        · <a href="/api/cases/{{ c.id }}/exports/{{ e.id }}?format=xlsx">Excel</a>
+        · <a class="btn btn-ghost btn-sm" href="/cabinet/cases/{{ c.id }}/exports/{{ e.id }}/verify">✓ {{ t('verify_export', lang) }}</a>
+        {%- for f in flashes if f.export_id == e.id %}
+        <p class="state {{ 'state-ok' if f.kind == 'ok' else 'state-bad' }} small export-check" role="status">{{ '✓' if f.kind == 'ok' else '⚠' }} {{ f.text }}</p>{% endfor %}</li>{% endfor %}</ul>
       {% endif %}
     </section>
 
@@ -269,7 +317,8 @@
           <li class="{{ 'hl-' ~ s.highlight if s.highlight }}">
             <div class="trace-head"><strong>{{ tool_label(s.tool, lang) }}</strong>
               {% if s.target %}<span class="target" dir="auto">{{ s.target }}</span>{% endif %}
-              {%- if s.highlight == 'refused' %} <span class="hl hl-refused">⛔ {{ t('hl_refused', lang) }}</span>
+              {%- if s.highlight == 'rejection' %} <span class="hl hl-rejection">↩ {{ t('hl_rejection', lang) }}</span>
+              {%- elif s.highlight == 'refused' %} <span class="hl hl-refused">⛔ {{ t('hl_refused', lang) }}</span>
               {%- elif s.highlight == 'journal_open' %} <span class="hl hl-journal">▦ {{ t('hl_journal_open', lang, j=k.justified, n=k.bank_lines_in_scope) }}</span>{% endif %}
               <span class="small muted num">{{ s.time }}</span></div>
             {% if s.observation %}<div class="small"><span class="tag">{{ t('observation', lang) }}</span> <span dir="auto">{{ s.observation }}</span></div>{% endif %}
@@ -304,6 +353,13 @@
           <div class="field"><dt>{{ t('f_supplier_name', lang) }}</dt><dd dir="auto">{{ j.supplier or '—' }}{% if j.reference %} · <span class="mono">{{ j.reference }}</span>{% endif %}</dd></div>
           {% if j.op_date %}<div class="field"><dt>{{ t('date', lang) }}</dt><dd class="num">{{ j.op_date.strftime('%d/%m/%Y') }}</dd></div>{% endif %}
         </dl>
+        {% if r.journal_line %}{% set jb = r.journal_line %}{% set jp = r.journal_payable %}
+        <h3>{{ t('jcalc_title', lang) }}</h3>
+        <ul class="calcs"><li class="calc-line {{ 'calc-bad' if j.status in ('conflict', 'duplicate', 'review') else 'calc-ok' }}">
+          <span class="equation equation-words num">{{ t('jcalc_journal', lang) }} <span dir="ltr">{{ j.cell or '' }}</span> <bdi>{{ j.amount_display or j.raw_amount or '?' }}</bdi>
+            {{ '=' if j.status == 'ok' else '≠' }} {{ t('jcalc_debit', lang) }} <bdi>{{ jb.amount_display }}</bdi>
+            {%- if jp %} · {{ t('jcalc_payable', lang) }} <bdi>{{ jp.value_display or '—' }}</bdi>{% endif %}</span></li></ul>
+        {% endif %}
         {% if j.message %}<p class="{{ 'jmsg-bad' if j.status in ('conflict', 'duplicate', 'review') else 'small' }}" dir="auto">{{ j.message }}</p>{% endif %}
         {% if j.corrected_by %}<p class="small"><span class="badge b-info">✎ {{ t('src_manual', lang) }}</span> {{ j.corrected_by }} — « <span dir="auto">{{ j.correction_reason or '' }}</span> »</p>{% endif %}
         {% if r.journal_history %}
@@ -334,7 +390,8 @@
       {% if d %}
         <p class="small"><strong>{{ d.original_name }}</strong>
           {% if d.status != 'active' %}<span class="badge b-warn">{{ t(client_doc_state(d), lang) }}</span>{% endif %}
-          · <a href="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview" target="_blank" rel="noopener">{{ t('open_doc', lang) }} ↗</a></p>
+          · <a href="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview" target="_blank" rel="noopener">{{ t('open_doc', lang) }} ↗</a>
+          {%- for v in r.versions if d.id in (v.old.id, v.new.id) %} · <a href="#version-{{ v.new.id }}">⇄ {{ t('version_see', lang) }}</a>{% endfor %}</p>
 
         {% if r.calcs %}
         <h3>{{ t('calc', lang) }}</h3>
@@ -385,10 +442,14 @@
         {% endif %}
 
         {% if d.mime == 'application/pdf' %}
-          <iframe class="preview-frame" src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview#view=FitH" title="{{ d.original_name }}"></iframe>
+          <iframe class="preview-frame" data-src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview#view=FitH" title="{{ d.original_name }}"></iframe><noscript><iframe class="preview-frame" src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview#view=FitH" title="{{ d.original_name }}"></iframe></noscript>
         {% elif d.mime.startswith('image/') %}
-          <img class="preview-img" src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview" alt="{{ d.original_name }}">
+          <img class="preview-img" data-src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview" alt="{{ d.original_name }}"><noscript><img class="preview-img" src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview" alt="{{ d.original_name }}"></noscript>
         {% endif %}
+      {% elif sel and sel.link and sel.link.status == 'review' %}
+        <p class="state state-warn">? <span dir="auto">{{ sel.link.reason }}</span></p>
+        {%- for v in r.versions if v.to_confirm and v.link and v.link.bank_line_id == sel.line.id %}
+        <p><a href="#version-{{ v.new.id }}">⇄ {{ t('version_see', lang) }}</a></p>{% endfor %}
       {% elif sel and sel.link %}
         <p class="state state-bad">∅ {{ t('no_doc_for_line', lang) }}</p>
       {% elif sel %}

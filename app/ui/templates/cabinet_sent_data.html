@@ -10,7 +10,7 @@
   <p class="small muted">{{ t('sd_note', lang) }}</p>
   {% for o in outgoing %}
     <details class="payload"><summary><span class="mono">{{ o.ts }}</span> · {{ t('case_no', lang, id=o.case_id) }}</summary>
-      <pre class="proof payload-body" dir="ltr">{{ o.payload | tojson(indent=2) }}</pre></details>
+      <pre class="proof payload-body" dir="ltr">{{ o.payload | pretty_json }}</pre></details>
   {% else %}<p class="empty">{{ t('sd_empty', lang) }}</p>{% endfor %}
 </section>
 {% endblock %}

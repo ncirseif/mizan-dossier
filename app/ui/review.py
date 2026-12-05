@@ -5,10 +5,10 @@ decides whether a payment is justified; it only arranges the evidence so it read
 """
 from __future__ import annotations
 
-import difflib
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from app.core.contracts import (BankLineOut, CaseView, CheckOut, DocumentOut, FieldOut, JournalLineOut, LinkOut,
                                 ProposalOut)
@@ -18,8 +18,8 @@ FIELD_ORDER = ["supplier_name", "invoice_number", "invoice_date", "matricule_fis
                "vat_rate", "vat_amount", "total_ttc", "stamp_duty", "amount_payable", "rectifies_invoice"]
 MONEY_FIELDS = {"total_ht", "vat_amount", "total_ttc", "stamp_duty", "amount_payable"}
 # Fields worth comparing between an invoice and its rectified version
-VERSION_FIELDS = ["invoice_number", "invoice_date", "total_ht", "vat_amount", "total_ttc", "stamp_duty",
-                  "amount_payable"]
+VERSION_FIELDS = ["supplier_name", "invoice_number", "invoice_date", "total_ht", "vat_rate", "vat_amount",
+                  "total_ttc", "stamp_duty", "amount_payable"]
 # The 9 values the accountant types for a photo the agent could not read (same list as the agent's PHOTO_FIELDS_TO_TYPE)
 PHOTO_FIELDS = ["supplier_name", "invoice_number", "invoice_date", "total_ht", "vat_rate", "vat_amount", "total_ttc",
                 "stamp_duty", "amount_payable"]
@@ -57,8 +57,19 @@ class Version:
     old: DocumentOut
     new: DocumentOut
     rows: list[tuple[str, str, str, bool]]   # (field name, old value, new value, changed)
-    consequence: str                         # resolved | still_conflict | pending
+    consequence: str                         # resolved | still_conflict | pending | to_confirm
     link: LinkOut | None = None
+    old_label: str = ""                      # invoice number read on each version (else the file name)
+    new_label: str = ""
+
+    @property
+    def to_confirm(self) -> bool:
+        """Both versions still active: the firm must say which one is kept (cahier §2 « l'expert confirme »)."""
+        return self.old.status == DocStatus.ACTIVE and self.new.status == DocStatus.ACTIVE
+
+    @property
+    def replaced(self) -> bool:
+        return self.old.status == DocStatus.SUPERSEDED
 
 
 @dataclass
@@ -71,6 +82,7 @@ class Step:
     rationale: str | None
     time: str
     highlight: str | None = None   # "refused" (the code said no) | "journal_open" (Excel gap still open)
+                                   # | "rejection" (the agent took the firm's rejection reason into account)
 
 
 @dataclass
@@ -109,7 +121,10 @@ class Review:
     selected_journal: JournalLineOut | None = None
     journal_history: list[JournalLineOut] = field(default_factory=list)    # older versions of selected_journal
     photo_entries: list[PhotoEntry] = field(default_factory=list)
-    changes: dict[int, Change] = field(default_factory=dict)               # pending proposal id -> Change   # steps of the analysis running now (shown as they arrive)
+    changes: dict[int, Change] = field(default_factory=dict)               # pending proposal id -> Change
+    journal_line: BankLineOut | None = None      # bank debit the selected journal line is compared with (F9)
+    journal_payable: FieldOut | None = None      # net payable read on the invoice of that debit
+    rules_completed: bool = False                # last run finished by the firm's rules while the model answered
 
 
 def _fields_by_doc(view: CaseView) -> dict[int, dict[str, FieldOut]]:
@@ -146,29 +161,72 @@ EQUATION_CODES = {"TTC_EQUALS_HT_PLUS_VAT", "PAYABLE_EQUALS_TTC_PLUS_STAMP", "VA
                   "PAYABLE_EQUALS_DEBIT"}
 
 
-def _versions(view: CaseView, docs: dict[int, DocumentOut], fbd: dict[int, dict[str, FieldOut]],
-              link_by_doc: dict[int, LinkOut]) -> list[Version]:
+_RECTIFIED = re.compile(r"[\s_/-]*R(?:ECT\w*)?\d*$", re.I)
+
+
+def _norm(text: str | None) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip().lower())
+
+
+def _version_pairs(view: CaseView, docs: dict[int, DocumentOut],
+                   fbd: dict[int, dict[str, FieldOut]]) -> list[tuple[DocumentOut, DocumentOut]]:
+    """(old, new) invoice versions, from what B resolved (replaces_id) or, while both are still active and
+    waiting for the firm's choice, from what was read: "rectifies_invoice", or "A-103-R" next to "A-103"
+    from the same supplier. Display only: B decides which version counts."""
     pairs: list[tuple[DocumentOut, DocumentOut]] = []
     for d in view.documents:
         if d.replaces_id and d.replaces_id in docs:
             pairs.append((docs[d.replaces_id], d))
-    if not pairs:
-        # Fallback while versions are not resolved yet: a read "rectifies_invoice" pointing to another invoice
-        by_number = {(_val(fm.get("invoice_number"))): doc_id for doc_id, fm in fbd.items()}
-        for doc_id, fm in fbd.items():
-            target = fm.get("rectifies_invoice")
-            old_id = by_number.get(target.value_text) if target and target.value_text else None
-            if old_id and old_id != doc_id and old_id in docs and doc_id in docs:
-                pairs.append((docs[old_id], docs[doc_id]))
+    seen = {(a.id, b.id) for a, b in pairs} | {(b.id, a.id) for a, b in pairs}
+    invoices = [(doc_id, fm) for doc_id, fm in fbd.items()
+                if doc_id in docs and docs[doc_id].status in (DocStatus.ACTIVE, DocStatus.SUPERSEDED)]
+    by_number = {_norm(_val(fm.get("invoice_number"))): doc_id for doc_id, fm in invoices}
+    for doc_id, fm in invoices:
+        number = (fm.get("invoice_number").value_text or "") if fm.get("invoice_number") else ""
+        target = fm.get("rectifies_invoice")
+        old_id = by_number.get(_norm(target.value_text)) if target and target.value_text else None
+        if old_id is None and number and _RECTIFIED.search(number):
+            base = _RECTIFIED.sub("", number)
+            cand = by_number.get(_norm(base)) if base and _norm(base) != _norm(number) else None
+            if cand is not None and _norm(_val(fbd[cand].get("supplier_name"))) == _norm(_val(fm.get("supplier_name"))):
+                old_id = cand
+        if old_id and old_id != doc_id and (old_id, doc_id) not in seen:
+            pairs.append((docs[old_id], docs[doc_id]))
+            seen |= {(old_id, doc_id), (doc_id, old_id)}
+    return pairs
+
+
+def _versions(view: CaseView, docs: dict[int, DocumentOut], fbd: dict[int, dict[str, FieldOut]],
+              link_by_doc: dict[int, LinkOut]) -> list[Version]:
     out = []
-    for old, new in pairs:
+    for old, new in _version_pairs(view, docs, fbd):
         fo, fn = fbd.get(old.id, {}), fbd.get(new.id, {})
         rows = [(name, _val(fo.get(name)), _val(fn.get(name)), _val(fo.get(name)) != _val(fn.get(name)))
                 for name in VERSION_FIELDS if name in fo or name in fn]
-        lk = link_by_doc.get(new.id)
+        lk = link_by_doc.get(new.id) or link_by_doc.get(old.id)
         consequence = "pending" if lk is None else ("resolved" if lk.status == "justified" else "still_conflict")
-        out.append(Version(old, new, rows, consequence, lk))
+        v = Version(old, new, rows, consequence, lk,
+                    old_label=_val(fo.get("invoice_number")) if fo.get("invoice_number") else old.original_name,
+                    new_label=_val(fn.get("invoice_number")) if fn.get("invoice_number") else new.original_name)
+        if v.to_confirm:
+            v.consequence = "to_confirm"
+        out.append(v)
     return out
+
+
+def apply_comparison(v: Version, compared: list[dict], money: set[str], fmt) -> None:
+    """Replace the field rows with B's compare_versions(...) result: [{field, a, b, changed}]."""
+    rows = []
+    for item in compared:
+        name = str(item.get("field", ""))
+
+        def show(x):
+            if x is None or x == "":
+                return "—"
+            return fmt(x) if isinstance(x, int) and name in money else str(x)
+        rows.append((name, show(item.get("a")), show(item.get("b")), bool(item.get("changed"))))
+    if rows:
+        v.rows = rows
 
 
 def _target(inp: dict, docs: dict[int, DocumentOut], lines: dict[int, BankLineOut]) -> str:
@@ -197,6 +255,9 @@ def _journal_history(line: JournalLineOut, by_id: dict[int, JournalLineOut]) -> 
 
 
 _REFUSED = re.compile(r"^\s*refus|refusé|rejeté|rejetée|arguments illisibles", re.I)
+# Step where the agent reads the firm's rejection reason (C: name in REQUESTS-C.md; these are the names announced)
+REJECTION_TOOLS = {"motif_refus", "refus_expert", "refus_precedent", "last_rejection", "prise_en_compte_refus"}
+_REJECTION = re.compile(r"proposition précédente|motif du refus|a refusé la proposition", re.I)
 _JOURNAL_GAPS = re.compile(r"(\d+)\s*écart\(s\)", re.I)
 
 
@@ -204,6 +265,8 @@ def _highlight(tool: str, observation: str | None) -> str | None:
     """The two moments the pitch shows: the code refusing the model, and the Excel gap still open.
     Read from the agent's own trace (tool name + the French summary C writes); nothing is decided here."""
     obs = observation or ""
+    if tool in REJECTION_TOOLS or _REJECTION.search(obs):
+        return "rejection"
     if tool == "outil_refuse" or _REFUSED.search(obs):
         return "refused"
     if tool == "check_journal":
@@ -233,12 +296,16 @@ def _changes(pending: list[ProposalOut], older: list[ProposalOut]) -> dict[int, 
         prev = max((o for o in older if o.kind == p.kind and o.id != p.id), key=lambda o: o.id, default=None)
         if prev is None:
             continue
-        a = [ln.strip() for ln in (prev.subject + "\n" + prev.body).splitlines() if ln.strip()]
-        b = [ln.strip() for ln in (p.subject + "\n" + p.body).splitlines() if ln.strip()]
-        diff = list(difflib.ndiff(a, b))
-        out[p.id] = Change(prev, [ln[2:] for ln in diff if ln.startswith("+ ")][:8],
-                           [ln[2:] for ln in diff if ln.startswith("- ")][:8])
+        # line sets, not a positional diff: a line that only moved is not a change (ndiff showed it as − and +)
+        a = [" ".join(ln.split()) for ln in (prev.subject + "\n" + prev.body).splitlines() if ln.strip()]
+        b = [" ".join(ln.split()) for ln in (p.subject + "\n" + p.body).splitlines() if ln.strip()]
+        out[p.id] = Change(prev, [ln for ln in b if ln not in set(a)][:8], [ln for ln in a if ln not in set(b)][:8])
     return out
+
+
+def _local(dt: datetime) -> datetime:
+    """Stored in UTC (SQLite gives it back naive): show the laptop's local time (Monastir)."""
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone()
 
 
 def _current_run(steps: list[Step]) -> list[Step]:
@@ -303,7 +370,18 @@ def build_review(view: CaseView, line_id: int | None, doc_id: int | None,
             inp = {}
         steps.setdefault(s.revision, []).append(Step(
             s.step_no, s.revision, s.tool, _target(inp if isinstance(inp, dict) else {}, docs, lines),
-            s.output_summary, s.rationale, s.created_at.strftime("%H:%M:%S"), _highlight(s.tool, s.output_summary)))
+            s.output_summary, s.rationale, _local(s.created_at).strftime("%H:%M:%S"), _highlight(s.tool, s.output_summary)))
+
+    journal_line = journal_payable = None
+    if selected_journal and selected_journal.bank_line_id in lines:
+        journal_line = lines[selected_journal.bank_line_id]
+        lk = link_by_line.get(journal_line.id)
+        if lk and lk.document_id:
+            journal_payable = fbd.get(lk.document_id, {}).get("amount_payable")
+
+    current = _current_run(steps.get(view.case.revision, []))
+    rules_completed = any(s.tool == "complete_par_regle" for s in current) and \
+        "injoignable" not in (view.case.status_reason or "").lower()
 
     pending = [p for p in view.proposals if p.status == "pending"]
     stale = [p for p in view.proposals if p.status == "stale"]
@@ -317,7 +395,8 @@ def build_review(view: CaseView, line_id: int | None, doc_id: int | None,
                   live=_current_run(steps.get(view.case.revision, [])) if view.case.status == "analyzing" else [],
                   journal_unmatched=journal_unmatched, selected_journal=selected_journal,
                   journal_history=_journal_history(selected_journal, journal_by_id) if selected_journal else [],
-                  photo_entries=_photo_entries(view, fbd), changes=_changes(pending, stale + history))
+                  photo_entries=_photo_entries(view, fbd), changes=_changes(pending, stale + history),
+                  journal_line=journal_line, journal_payable=journal_payable, rules_completed=rules_completed)
 
 
 def client_doc_state(d: DocumentOut) -> str:
