@@ -74,7 +74,7 @@ def _render(request: Request, user: User, db: Session, sim: dict | None = None) 
     return templates.TemplateResponse(request, "security.html", {
         "user": user, "lang": lang, "dir": "rtl" if lang == "ar" else "ltr", "csrf": csrf_token(request),
         "flash": request.session.pop("flash", None), "chain": verify_chain(db), "sim": sim, "controls": CONTROLS,
-        "llm": _llm_info(), "stats": stats, "app_bind": "127.0.0.1:8000 (poste local uniquement)"})
+        "llm": _llm_info(), "stats": stats, "app_bind": f"{request.url.netloc} (poste local uniquement)"})
 
 
 @router.get("/cabinet/security", response_class=HTMLResponse)

@@ -28,7 +28,15 @@ proposal **stale**. Links, checks and proposals carry the revision they were com
 ### app.dossiers.checks (B) — called by the agent tools (C)
 `check_invoice(db, case, document_id) -> list[CheckResult]` · `check_link(db, case, bank_line_id, document_id|None, reason="") -> Link`
 · `case_alerts(db, case) -> list[dict]` · `counters(db, case)` · `totals(db, case)` · `prioritize(summaries)`
-· **to add by B:** `resolve_versions(db, case)` (rectificative/duplicate) · `classify_scope(db, case)` (bank fees etc.)
+· `resolve_versions(db, case, actor="agent") -> list[dict]` rectificative -> old SUPERSEDED (new.replaces_id);
+  same supplier+number+amounts (photo then PDF) -> DUPLICATE (duplicate_of_id); doubt -> flagged for review
+· `classify_scope(db, case, actor="agent") -> list[dict]` bank fees / salaries / internal transfers / taxes /
+  cash withdrawals -> BankLine.in_scope=False + scope_reason
+· `find_candidates(db, case, bank_line_id) -> list[dict]` retained invoices whose amount = the debit, best label first
+· `retained_links(db, case)` justified links that count (totals, export) · `prioritize(summaries, today=None)`
+· `app.dossiers.service.set_status(db, case, new, actor, reason=None)` — ONLY way to change a status (illegal
+  transitions refused, audited) · `recover_interrupted_analyses(db) -> int` (called at startup)
+· Route: `GET /api/cases/{id}/exports/{e}?format=xlsx` (default csv) — Excel twin of the same approved export
 
 ### app.agent.service (C) — called by dossiers
 `run_analysis(db, case_id, revision) -> AnalysisOutcome` — writes BankLine, ExtractedField, AgentStep, Link,

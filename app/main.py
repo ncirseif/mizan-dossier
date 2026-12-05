@@ -20,6 +20,14 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    # B: a case left "analyzing" by a crash/restart goes to manual review instead of staying stuck
+    try:
+        from app.core.db import SessionLocal
+        from app.dossiers.service import recover_interrupted_analyses
+        with SessionLocal() as db:
+            recover_interrupted_analyses(db)
+    except ImportError:  # dossiers module missing during a partial merge
+        pass
     yield
 
 
@@ -45,6 +53,31 @@ app.add_middleware(SessionMiddleware, secret_key=settings.secret_key, session_co
                    max_age=8 * 3600, same_site="lax", https_only=settings.https_only)
 
 app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "ui" / "static")), name="static")
+
+from html import escape  # noqa: E402
+
+from fastapi.exception_handlers import http_exception_handler  # noqa: E402
+from fastapi.responses import HTMLResponse  # noqa: E402
+from starlette.exceptions import HTTPException as StarletteHTTPException  # noqa: E402
+
+
+@app.exception_handler(StarletteHTTPException)
+async def friendly_errors(request: Request, exc: StarletteHTTPException):
+    """API calls keep JSON. A browser page (not /api) gets a readable page with the SAME status code."""
+    wants_html = "text/html" in request.headers.get("accept", "") and not request.url.path.startswith("/api")
+    if not wants_html or exc.status_code < 400:
+        return await http_exception_handler(request, exc)
+    titles = {401: "Connexion requise", 403: "Accès refusé", 404: "Page ou dossier introuvable", 409: "Conflit"}
+    title = titles.get(exc.status_code, "Erreur")
+    detail = escape(str(exc.detail)) if exc.detail and str(exc.detail) != title else ""
+    body = f"""<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>{title} · Mizan</title>
+<link rel="stylesheet" href="/static/mizan.css"></head><body><main class="container">
+<section class="card"><h1>{exc.status_code} · {title}</h1><p>{detail}</p>
+<p>Ce compte n'a pas accès à cette page. Rien n'a été modifié.</p>
+<p><a class="btn" href="/">Retour à l'accueil</a> <a class="btn btn-ghost" href="/login">Changer de compte</a></p>
+</section></main></body></html>"""
+    return HTMLResponse(body, status_code=exc.status_code, headers=getattr(exc, "headers", None))
+
 
 from app.core.routes import router as core_router  # noqa: E402
 from app.core.security_page import router as security_router  # noqa: E402

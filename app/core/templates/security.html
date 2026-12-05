@@ -17,7 +17,7 @@
       </form>
       {% if sim %}
         {% if sim.altered_seq %}
-        <div class="card" style="margin-top:.75rem">
+        <div class="card">
           <p>Copie du journal : l'événement <strong>#{{ sim.altered_seq }}</strong> (<span class="mono">{{ sim.altered_action }}</span>) a été modifié.</p>
           <p><span class="badge b-bad">détecté</span> Vérification de la copie : chaîne rompue à l'événement
             <strong>#{{ sim.copy_check.broken_at_seq }}</strong> ({{ sim.copy_check.reason }}).</p>
@@ -41,13 +41,15 @@
   <div class="stack">
     <section class="card">
       <h2>Qui parle à qui ?</h2>
-      <div class="calc">
-        <span>Application</span><span class="mono">{{ app_bind }}</span>
-        <span>Base + pièces</span><span>fichiers locaux privés (jamais servis directement)</span>
-        <span>Modèle IA</span><span class="mono">{{ llm.provider }} · {{ llm.endpoint }} · {{ llm.model }}</span>
-        <span>Appels IA</span><span class="num">{{ llm.calls }} depuis le démarrage (<a href="/cabinet/sent-data">voir le contenu envoyé</a>)</span>
-        <span>Flux Internet</span><span><strong>{{ llm.internet }}</strong></span>
-      </div>
+      <table>
+        <tbody>
+          <tr><th scope="row">Application</th><td class="mono" dir="ltr">{{ app_bind }}</td></tr>
+          <tr><th scope="row">Base + pièces</th><td>fichiers locaux privés (jamais servis directement)</td></tr>
+          <tr><th scope="row">Modèle IA</th><td class="mono" dir="ltr">{{ llm.provider }} · {{ llm.endpoint }} · {{ llm.model }}</td></tr>
+          <tr><th scope="row">Appels IA</th><td>{{ llm.calls }} depuis le démarrage · <a href="/cabinet/sent-data">voir le contenu envoyé</a></td></tr>
+          <tr><th scope="row">Flux Internet</th><td><strong>{{ llm.internet }}</strong></td></tr>
+        </tbody>
+      </table>
     </section>
     <section class="card">
       <h2>Qui peut faire quoi ?</h2>
