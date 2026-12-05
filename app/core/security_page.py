@@ -51,14 +51,27 @@ CONTROLS = [
 ]
 
 
+def _is_private_host(url: str) -> bool:
+    """True for localhost and private LAN addresses (10/8, 172.16/12, 192.168/16): no Internet flow."""
+    import ipaddress
+    from urllib.parse import urlparse
+    host = urlparse(url).hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback
+
+
 def _llm_info() -> dict:
     try:
         from app.agent.llm import OUTGOING, endpoint_label
         calls, endpoint = len(OUTGOING), endpoint_label()
     except Exception:  # noqa: BLE001
         calls, endpoint = 0, settings.llm_base_url
-    local = settings.llm_provider == "ollama" and any(
-        h in endpoint for h in ("127.0.0.1", "localhost", "192.168.", "10.", "172.16."))
+    local = settings.llm_provider == "ollama" and _is_private_host(endpoint)
     return {"provider": settings.llm_provider, "endpoint": endpoint, "model": settings.llm_model, "calls": calls,
             "internet": "aucun (modèle sur le réseau privé de l'équipe)" if local
             else f"oui : {endpoint} (données fictives, identifiants masqués)"}
