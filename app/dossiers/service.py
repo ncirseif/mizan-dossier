@@ -230,6 +230,29 @@ def relaunch_analysis(db: Session, user: User | None, case: Case, background) ->
     return CaseStatus.ANALYZING
 
 
+CABINET_PREFIX = "À vérifier par le cabinet"   # how the agent says « nothing to ask the client » (C, v1.8)
+
+
+def cabinet_waiting_reason(db: Session, case: Case, outcome: AnalysisOutcome | None = None) -> str | None:
+    """« En attente de la décision du cabinet »: a readable reason when only the accountant can move the case on,
+    e.g. « Version à confirmer : A-103 ou A-103-R ». None otherwise. Facts come from plain code (pending versions);
+    the agent's own « À vérifier par le cabinet : … » outcome is accepted too (photo to type in). A model failure
+    (outcome.ok False for another reason) is NOT a cabinet wait: it stays manual_review."""
+    agent_says = bool(outcome and not outcome.ok and (outcome.error or "").startswith(CABINET_PREFIX))
+    if outcome is not None and not outcome.ok and not agent_says:
+        return None
+    parts = []
+    pend = checks.pending_versions(db, case)
+    if pend:
+        parts.append("Version à confirmer : " + " ; ".join(
+            f"{p['old_number'] or p['old_name']} ou {p['new_number'] or p['new_name']}" for p in pend))
+    if agent_says and "photo" in (outcome.error or "").lower():
+        parts.append("photo à saisir par le cabinet")
+    if not parts and agent_says:
+        parts.append(outcome.error)
+    return " · ".join(parts)[:300] or None
+
+
 def run_analysis_job(case_id: int, revision: int) -> None:
     """Background job: call the agent, then set the case status. Never raises."""
     from app.agent.service import run_analysis  # local import: agent depends on dossiers, not the reverse
@@ -260,10 +283,15 @@ def run_analysis_job(case_id: int, revision: int) -> None:
             return
         if case.status != CaseStatus.ANALYZING:  # job started without mark_analyzing (scripts/tests)
             set_status(db, case, CaseStatus.ANALYZING, "agent")
-        if not outcome.ok:
-            set_status(db, case, CaseStatus.MANUAL_REVIEW, "agent", outcome.error or "Revue manuelle requise")
-        elif pending:
+        cabinet = None if pending else cabinet_waiting_reason(db, case, outcome)
+        if pending:
             set_status(db, case, CaseStatus.WAITING_VALIDATION, "agent")
+        elif cabinet:
+            # nothing to ask the client, only the cabinet can move on (version to confirm, photo to type in):
+            # « en attente de la décision du cabinet » = waiting for the accountant's validation, never manual_review
+            set_status(db, case, CaseStatus.WAITING_VALIDATION, "agent", cabinet)
+        elif not outcome.ok:
+            set_status(db, case, CaseStatus.MANUAL_REVIEW, "agent", outcome.error or "Revue manuelle requise")
         else:
             set_status(db, case, CaseStatus.MANUAL_REVIEW, "agent",
                        "Analyse terminée sans proposition : revue manuelle")
@@ -499,7 +527,15 @@ def list_cases(db: Session, user: User) -> list[CaseSummary]:
     if user.role != Role.ACCOUNTANT:
         for sm in summaries:
             sm.llm_used = None   # internal: clients never see how the agent ran
-    return checks.prioritize(summaries, client_replied=_client_replied(db, [c.id for c in cases]))
+    versions: dict[int, int] = {}
+    if user.role == Role.ACCOUNTANT:   # a cabinet decision is internal: clients never see it
+        for c in cases:
+            if c.status != CaseStatus.DONE:
+                n = len(checks.pending_versions(db, c))
+                if n:
+                    versions[c.id] = n
+    return checks.prioritize(summaries, client_replied=_client_replied(db, [c.id for c in cases]),
+                             versions_to_confirm=versions)
 
 
 def _client_replied(db: Session, case_ids: list[int]) -> set[int]:

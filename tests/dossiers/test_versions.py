@@ -133,3 +133,65 @@ def test_strict_duplicate_stays_automatic(db, seeded, make_client):
     assert checks.pending_versions(db, db.get(Case, case.id)) == []
     assert _doc(db, case, "copie.pdf").status == DocStatus.DUPLICATE
     assert acc.get(f"/api/cases/{case.id}/versions").json() == []
+
+
+def test_only_a_version_to_confirm_waits_for_the_cabinet_not_manual_review(db, seeded, make_client):
+    """A rectificative waits for confirm_version and there is nothing to ask the client (journal v2 OK):
+    readable status « Version à confirmer : A-103 ou A-103-R », never manual_review; the case goes up the queue
+    with « 1 version à confirmer »; no proposal, no message."""
+    from app.core.models import Message, Proposal
+    sami = seeded["users"]["sami"]
+    older = _case(db, sami, [DEMO / "01-depart" / "releve_bancaire_novembre.csv"])     # older, same deadline
+    case = _case(db, sami, [DEMO / "01-depart" / "releve_bancaire_novembre.csv",
+                            DEMO / "01-depart" / "Facture_A-101_Atlas.pdf", DEMO / "01-depart" / "Facture_A-103_Cap.pdf",
+                            DEMO / "02-reponse" / "Facture_A-102_Sahel.pdf", RECTIF,
+                            DEMO / "02-reponse" / "journal_achats_novembre_v2.xlsx"])
+    acc = make_client()
+    tok = login(acc, "expert")
+    assert acc.post(f"/api/cases/{case.id}/analyze", headers={"X-CSRF-Token": tok}).status_code == 200
+
+    v = acc.get(f"/api/cases/{case.id}").json()
+    assert v["case"]["status"] == "waiting_validation"                # waiting for the cabinet, not manual review
+    assert v["case"]["status_reason"] == "Version à confirmer : A-103 ou A-103-R"
+    c = v["case"]["counters"]
+    assert (c["justified"], c["review"], c["journal_open"]) == (2, 1, 0)
+    assert db.query(Proposal).filter(Proposal.case_id == case.id).count() == 0
+    assert db.query(Message).filter(Message.case_id == case.id).count() == 0
+
+    queue = acc.get("/api/cases").json()
+    assert [s["id"] for s in queue][:2] == [case.id, older.id]        # cabinet action expected: goes up
+    top = queue[0]
+    assert top["priority_reason"].startswith("1 version à confirmer · échéance le 28/12")
+    assert "à vérifier" not in top["priority_reason"]                  # the same line is not said twice
+    client = make_client()
+    login(client, "sami")
+    mine = {s["id"]: s for s in client.get("/api/cases").json()}
+    assert "version" not in mine[case.id]["priority_reason"]           # internal to the cabinet
+
+    # once confirmed: analysis relaunched, the summary can be proposed, the case leaves the « cabinet » slot
+    new = _doc(db, case, RECTIF.name)
+    r = acc.post(f"/api/cases/{case.id}/documents/{new.id}/confirm-version", data={"reason": "Rectificatif vérifié"},
+                 headers={"X-CSRF-Token": tok})
+    assert r.status_code == 200
+    v = acc.get(f"/api/cases/{case.id}").json()
+    assert v["case"]["counters"]["justified"] == 3 and v["case"]["status"] == "waiting_validation"
+    assert [p["kind"] for p in v["proposals"] if p["status"] == "pending"] == ["summary"]
+    top = next(s for s in acc.get("/api/cases").json() if s["id"] == case.id)
+    assert "version à confirmer" not in top["priority_reason"]
+
+
+def test_model_down_with_a_version_pending_stays_manual_review(db, seeded):
+    """Only a real « nothing to ask the client » is a cabinet wait: a model failure stays manual_review."""
+    from app.core.contracts import AnalysisOutcome
+    from tests.dossiers.factory import A103_R, A103_V1, add_invoice, new_case
+    sami = seeded["users"]["sami"]
+    case = new_case(db, sami)
+    add_invoice(db, case, sami, **A103_V1)
+    add_invoice(db, case, sami, **A103_R)
+    down = AnalysisOutcome(case_id=case.id, revision=case.revision, ok=False, error="LLM indisponible")
+    assert service.cabinet_waiting_reason(db, case, down) is None
+    waiting = AnalysisOutcome(case_id=case.id, revision=case.revision, ok=False,
+                              error="À vérifier par le cabinet : rectificatif (aucune demande au client)")
+    assert service.cabinet_waiting_reason(db, case, waiting) == "Version à confirmer : A-103 ou A-103-R"
+    done_ok = AnalysisOutcome(case_id=case.id, revision=case.revision, ok=True)
+    assert service.cabinet_waiting_reason(db, case, done_ok) == "Version à confirmer : A-103 ou A-103-R"

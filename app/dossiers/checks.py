@@ -1010,13 +1010,17 @@ def _plural(n: int, one: str, many: str) -> str:
 
 
 def prioritize(summaries: list[CaseSummary], today: date | None = None,
-               client_replied: set[int] | None = None) -> list[CaseSummary]:
-    """F10: open cases by due date (earliest first, overdue first), then oldest; closed cases last. Stable.
-    Every case gets a readable reason: « échéance le 10/12 (dans 5 j) · 1 écart à traiter · réponse client
-    reçue · attend votre validation · reçu le 05/12 18:31 ». `client_replied` = ids of cases where the client
-    sent documents after the last message (computed by service.list_cases)."""
+               client_replied: set[int] | None = None,
+               versions_to_confirm: dict[int, int] | None = None) -> list[CaseSummary]:
+    """F10: cases where only the CABINET can move on (a version to confirm) first, then open cases by due date
+    (earliest first, overdue first), then oldest; closed cases last. Stable.
+    Every case gets a readable reason: « 1 version à confirmer · échéance le 10/12 (dans 5 j) · 1 écart à traiter ·
+    réponse client reçue · attend votre validation · reçu le 05/12 18:31 ». `client_replied` = ids of cases where
+    the client sent documents after the last message; `versions_to_confirm` = {case_id: pending version pairs}
+    (both computed by service.list_cases)."""
     today = today or date.today()
     replied = client_replied or set()
+    versions = versions_to_confirm or {}
     far = date.max
 
     def created(s: CaseSummary) -> datetime:
@@ -1025,10 +1029,14 @@ def prioritize(summaries: list[CaseSummary], today: date | None = None,
     def due(s: CaseSummary) -> date | None:
         return s.due_date or default_due(s.period)
 
-    ranked = sorted(summaries, key=lambda s: (s.status == "done", due(s) or far, created(s), s.id))
+    ranked = sorted(summaries, key=lambda s: (s.status == "done", not (versions.get(s.id) and s.status != "done"),
+                                              due(s) or far, created(s), s.id))
     for i, s in enumerate(ranked, start=1):
         s.priority_rank = i
         parts = []
+        n_versions = versions.get(s.id, 0) if s.status != "done" else 0
+        if n_versions:   # cabinet action expected: said first, it is why the case moved up
+            parts.append(_plural(n_versions, "version à confirmer", "versions à confirmer"))
         d = due(s)
         if d is not None and s.status != "done":
             days = (d - today).days
@@ -1043,8 +1051,9 @@ def prioritize(summaries: list[CaseSummary], today: date | None = None,
             parts.append(_plural(gaps, "écart à traiter", "écarts à traiter"))
         if c.missing:
             parts.append(_plural(c.missing, "pièce manquante", "pièces manquantes"))
-        if c.review:
-            parts.append(f"{c.review} à vérifier")
+        review = max(0, c.review - n_versions)          # the line of a version to confirm is already said above
+        if review:
+            parts.append(f"{review} à vérifier")
         if s.id in replied and s.status != "done":
             parts.append("réponse client reçue")
         if s.status in STATUS_TEXT:

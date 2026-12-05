@@ -2,7 +2,74 @@
 
 All v0 requests (mizan.js approve bug, recover at startup, CONTRACT.md) are merged in mizan-v1 — thanks.
 
-## v1.7 → this zip (00:30)
+## v1.8 → this zip (01:15)
+All of `tests/dossiers/` is green (77 tests). Nothing changed outside my folders. The 9 red tests in v1.8 belong to
+Bilel (7) and Soussia (2). My changes don't touch them.
+
+### 1. « En attente de la décision du cabinet » (done)
+- **The case ends in `waiting_validation`, never `manual_review`, with a readable `status_reason`**, e.g.
+  « Version à confirmer : A-103 ou A-103-R » (a photo to type in gives « … · photo à saisir par le cabinet »).
+  This happens when there is no pending proposal and only the cabinet can move the case on:
+  a version waits (`checks.pending_versions`), or Bilel's outcome says « À vérifier par le cabinet : … ».
+  The client sees « en attente de validation » (CLIENT_VIEW unchanged).
+  A real model failure (`ok=False`, any other error) **stays `manual_review`**, even with a version pending.
+  `service.cabinet_waiting_reason(db, case, outcome=None) -> str | None` (new, used by `run_analysis_job`).
+- **Queue (F10):** a case with a version to confirm moves **up**, before the due-date order, because only the cabinet can act.
+  Its reason starts with « 1 version à confirmer · échéance le 28/12 … ». The same line is not repeated as « 1 à vérifier ».
+  `checks.prioritize(summaries, today=None, client_replied=None, versions_to_confirm=None)` (new optional parameter;
+  `service.list_cases` fills it **for the accountant only**: a client never sees it).
+- **For Bilel:** nothing to change. Keep returning `AnalysisOutcome(ok=False, error="À vérifier par le cabinet : …")`.
+  I rely on this prefix; my own pending-version check gives the wording.
+  ⚠ In `tests/agent/test_agent_version_rejection.py` (line 41) you set `old.status = SUPERSEDED` by hand.
+  `resolve_versions` undoes it at the next analysis, because no cabinet decision is stored, so the line stays `review`.
+  Call `service.confirm_version(db, expert, case, keep.id, "motif")` instead. It stores the decision and supersedes
+  the old version, and every later analysis re-applies it.
+- **For Soussia:** in this state, `waiting_validation` has **no pending proposal**. Show `case.status_reason`
+  (« Version à confirmer : A-103 ou A-103-R ») and the version comparison with the confirm button, instead of an empty
+  « Proposition » block.
+- **Optional for Saif:** a dedicated status `waiting_cabinet` in `app/core/models.CaseStatus` (+ CLIENT_VIEW,
+  ALLOWED_TRANSITIONS, Soussia's i18n) would read better than `waiting_validation`. I didn't add it: core models are frozen and
+  the current version works without it.
+- Tests: `tests/dossiers/test_versions.py::test_only_a_version_to_confirm_waits_for_the_cabinet_not_manual_review`
+  (status, reason, queue first, « 1 version à confirmer », client doesn't see it, no proposal, no message; after
+  confirmation → 3/3 + summary) · `::test_model_down_with_a_version_pending_stays_manual_review`.
+
+### 2. Client export (cahier §3 « export autorisé, limité à sa portée ») — PROPOSAL, no code changed
+Today: `GET /api/cases/{id}/exports/{e}` and `/verify` → **403 for a client**. The security page says
+« Exporter les données : Client ✕ ». `tests/core/test_security_more.py::test_export_needs_its_own_approval_and_client_cannot_download`
+asserts the 403.
+
+**My proposal: let the client download an APPROVED export of THEIR OWN case, read-only.**
+- Route `GET /api/cases/{id}/exports/{e}`: `require_accountant` → `current_user`. For a client:
+  `load_case_for` (Leila on Sami's case → **404**, same as « absent »). The export must belong to the case **and** its proposal
+  revision = `case.revision` (a stale export after a reopened case → 404). CSV and XLSX are the same files.
+  Audit `export.downloaded` with `actor = user:<id>` (already done).
+- Stays accountant-only: preparing / approving an export, `/verify`, the audit, the journal.
+- The client sees nothing new before approval: no export exists without the accountant's separate approval.
+- What changes outside my folders: Saif's security page row « Exporter les données » → Client « ✓ son dossier,
+  après approbation », and his test (403 → 200 for Sami, + 404 for Leila). Soussia adds a « Télécharger l'export » link on the
+  client page when an approved export exists.
+- **Or keep 403:** then the CONTRACT §4 must say « export: accountant only; the client receives the approved summary ».
+  That reading of « limité à sa portée » is also defensible.
+→ **Saif, tell me which one.** If you agree, it's a 10-line change in `routes.py` + 3 tests, in the next zip.
+
+### 3. Recette « parcours §10 » in one test (done)
+`tests/dossiers/test_parcours.py::test_parcours_10_end_to_end` — real demo files, real routes, real agent + fake
+model, two sessions:
+refuse → inbox empty → new proposal → approve ×2 (200, 409) → 1 message → photo → 9 values typed by the cabinet → 2/3
+→ PDF → 2/3 (photo duplicate) → rectificative → `confirm-version` → 3/3 + journal open → journal reminder approved →
+journal v2 → summary 2 026,000 approved → done → export approved → `verify` OK (3 lines, 2 026,000) → « restart »
+(new engine on the same SQLite file) → same status, counters, proposals, links, documents, 3 messages,
+old A-103 kept as `superseded`.
+
+### Note for Saif — CONTRACT §7 wording on `export_allowed`
+§7 says « export only when a summary is approved at the current revision ». My code is a bit looser. When **no summary
+was ever approved**, the export still has its own separate approval, as before. Otherwise your
+`test_export_needs_its_own_approval_and_client_cannot_download` and Soussia's `test_approved_export_offers_csv_and_excel`
+would break. It is blocked only when an approved summary is **older** than the case (a piece came after it).
+If you want the strict rule, tell me: one line in `export_allowed`, and your two tests must approve a summary first.
+
+## v1.7 (00:30)
 `python -m pytest -q` → **189 passed, 8 failed**. The 8 failures are in the C and D test folders. They fail
 **only because the rectificative rule changed as the mission asks**: the A-103 line is now « à vérifier » until
 the expert confirms the version. Bilel and Soussia adapt their tests (lists below). Every test in `tests/dossiers/` is green.
@@ -113,6 +180,8 @@ JSON routes (accountant only, `load_case_for`):
 | 10 | **New piece after the approved summary** → summary stays, case reopened, export blocked until a new summary | `tests/dossiers/test_recette.py::test_new_piece_after_approved_summary_reopens_case_and_blocks_export` |
 | 11 | **Duplicated Excel line** (`demo/tests/journal_ligne_dupliquee.xlsx`) → `duplicate`, counted once | `tests/dossiers/test_journal.py::test_duplicated_line_is_counted_once_and_flagged` |
 | 12 | **Unpaid invoice in the journal** (no debit) → `no_debit` informative, no reminder for it | `tests/dossiers/test_recette.py::test_unpaid_invoice_in_journal_is_informative_and_asks_nothing` · `tests/dossiers/test_journal.py::test_entry_without_debit_is_informative_not_open` |
+| 13 | **Parcours §10 end to end** (refuse … restart, one test) | `tests/dossiers/test_parcours.py::test_parcours_10_end_to_end` |
+| 14 | **Version only → « en attente de la décision du cabinet »**, queue first, no proposal / message | `tests/dossiers/test_versions.py::test_only_a_version_to_confirm_waits_for_the_cabinet_not_manual_review` |
 | + | Journal correction → automatic re-analysis → 3/3, journal_open 0 | `tests/dossiers/test_journal.py::test_api_correction_relaunches_analysis_3_of_3_and_closes_the_gap` |
 | + | F10: Sami / Leila independent; queue by due date then age | `tests/dossiers/test_workflow.py::test_two_clients_cases_are_independent` · `::test_priority_due_date_then_age_closed_last` · `::test_priority_reason_reads_in_5_seconds` |
 
