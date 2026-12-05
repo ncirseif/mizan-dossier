@@ -95,3 +95,22 @@ amount_millimes|None, currency, active, replaces_id, corrected_by, correction_re
 
 Demo files: `demo/01-depart/journal_achats_novembre.xlsx` (Cap 696,000), `demo/02-reponse/journal_achats_novembre_v2.xlsx`
 (596,000), `demo/tests/journal_ligne_dupliquee.xlsx`. Regenerate: `python scripts/make_demo_files.py --journals-only`.
+
+## 7. Versions, refusal, export check (v1.8 · 7nech, used by Bilel and Soussia)
+| Owner | Function / route | Contract |
+|---|---|---|
+| B | `checks.pending_versions(db, case)` | rectificatives / same-number documents waiting for the accountant |
+| B | `checks.compare_versions(db, case, doc_a, doc_b) -> [{field, label, a, b, changed}]` | side-by-side view, money compared in millimes |
+| B | `service.confirm_version(db, user, case, keep_doc_id, reason)` | accountant only, reason required; the other version -> `superseded` (never deleted), revision +1, audit `version.confirmed`, decision re-applied at every analysis |
+| B | `POST /api/cases/{id}/documents/{doc}/confirm-version` | form `reason`; csrf + `load_case_for` + accountant; relaunches the analysis |
+| B | `GET /api/cases/{id}/versions` | pending versions + comparison |
+| B | `service.relaunch_analysis(db, user, case, background)` | used after a rejection, a journal / field / version correction |
+| B | `service.last_rejection(db, case) -> {proposal_id, kind, reason, revision, decided_at} \| None` | context for the agent's wording only, never a fact |
+| B | `service.export_allowed(db, case)` | export only when a summary is approved at the current revision; else 409 « Export bloqué : … » |
+| B | `export.verify_export(db, case, export_id)` + `GET /api/cases/{id}/exports/{e}/verify` | re-reads the real CSV (+ XLSX) and compares with the retained totals |
+
+**Rules that changed.**
+- A rectificative is decided by the accountant. The line stays « à vérifier » and out of the totals until `confirm_version`. A strict duplicate (photo then PDF, same file twice) stays automatic.
+- A rejection sends nothing, then relaunches the analysis; the next proposal may use the reason, never to change facts.
+- New state transition **`done → received`**: a new piece, or a correction on a closed case, reopens it. The approved summary stays, and the export is blocked until a new summary is approved.
+- C: while a version waits for the accountant, the agent asks the client nothing about it and never proposes the summary.

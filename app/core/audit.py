@@ -14,7 +14,7 @@ import json
 import threading
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.models import Event
@@ -41,6 +41,12 @@ def log_event(db: Session, *, actor: str, action: str, case_id: int | None = Non
     so an action and its audit line are saved together or not at all."""
     inputs_json = json.dumps(inputs or {}, sort_keys=True, ensure_ascii=False, default=str)
     result = (result or "")[:500]
+    # Take SQLite's write lock BEFORE reading the last event: a no-op write starts the write transaction, so a
+    # concurrent writer waits (busy_timeout) until this transaction commits and then reads the committed last
+    # event. Without it two requests (e.g. two previews opened at once) computed the same seq -> IntegrityError.
+    # The DB lock is taken before the thread lock, never the other way round (no deadlock).
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(text("UPDATE events SET seq = seq WHERE 0"))
     with _lock:
         last = db.execute(select(Event).order_by(Event.seq.desc()).limit(1)).scalar_one_or_none()
         seq = (last.seq + 1) if last else 1
