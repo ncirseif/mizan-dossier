@@ -1,31 +1,28 @@
-# Mission suivante — Soussia (D) · à partir de mizan-v1.8 · livraison 01:15
+# Dernière mission — Soussia (D) · à partir de mizan-v1.9 · livraison 01:45 · gel du code 02:15
 
-État 23:40 : tout est fusionné. Tes demandes à Saif sont faites : **la course sur l'audit est corrigée**
-(`app/core/audit.py` prend le verrou d'écriture SQLite avant de calculer `seq`, test de concurrence ajouté) et
-`MIZAN_SECRET_KEY` est dans le `.env` du laptop de démo. `confirm_version`, `compare_versions`, `verify_export` et
-`last_rejection` de 7nech sont maintenant réels. Repars de **mizan-v1.8**.
+État 00:55 : ton zip est fusionné, **232 tests verts**. Ta recette 16/16 et le bandeau « Confirmer la version »
+sont dans la v1.9. Repars de **mizan-v1.9**. Tu conduis la démo (4 min 30) : c'est ta priorité.
 
-## 1. Tes 2 tests rouges
-- `test_version_diff_and_stale_proposal` : confirmer A-103-R d'abord (`service.confirm_version`), comme dit 7nech.
-- `test_confirm_version_calls_b_with_reason_then_restarts` : il attend « pas encore disponible » ; la vraie fonction
-  existe → remplace seulement la fonction de 7nech dans le test (`monkeypatch.setattr` sur le module, pas
-  `sys.modules`), comme j'ai fait pour le journal.
+## 1. Un état à vérifier : photo à saisir, rien à demander au client
+Nouveau depuis la v1.9 : quand la seule action restante est la saisie d'une photo par le cabinet, le dossier est en
+`waiting_validation` **sans proposition**, avec `status_reason` = « photo à saisir par le cabinet ». Vérifie que la
+revue affiche ce motif + le formulaire de saisie (comme pour « Version à confirmer »), et pas un bloc
+« Proposition » vide. Un test dans tests/ui.
 
-## 2. Rejouer ta recette dans Chrome avec les vraies fonctions
-Ton seul KO (confirmer la version) doit passer maintenant. Rejoue toute la section « Recette » de REQUESTS-D.md
-(base neuve, ton Claude avec Claude in Chrome) et note OK/KO. Vérifie aussi : « Export bloqué : … » affiché tel quel
-après une nouvelle pièce sur un dossier terminé ; ligne « à vérifier — rectificatif à confirmer » avec le bouton visible
-sans défiler ; nom d'étape de Bilel pour le refus = `refus_precedent`.
+## 2. Export côté client (si Saif valide la décision de 7nech)
+Sami pourra télécharger l'export **approuvé** de son dossier. Ajoute le lien dans le portail client seulement quand
+un export approuvé existe. Si 7nech n'a pas encore livré, fais le lien derrière `_b(...)` comme d'habitude.
 
-## 3. Mets à jour la liste de clics de la démo
-Ajoute l'étape « Confirmer A-103-R comme version retenue » (après le dépôt du rectificatif) et « Vérifier l'export »
-à la fin ; garde 4 min 30 (coupe ailleurs si besoin).
+## 3. Répétition de la démo
+Rejoue ta liste de clics (REQUESTS-D.md « Démo ») 2 fois avec un chrono, sur une base neuve
+(`python -m app.seed_demo --reset`). Note le temps réel de chaque passage et ce qui a accroché. Projecteur : zoom
+150 %, pas de barre de défilement horizontale.
 
 ## Prompt
 ```
-Tu es Soussia (D). Lis team/NEXT-Soussia-D.md et REQUESTS-B.md. Tu ne modifies que app/ui/ et tests/ui/.
-1. Adapte tes 2 tests rouges (vraies fonctions de 7nech). python -m pytest -q = tout vert.
-2. Rejoue toute la recette dans Chrome (base neuve) avec les vraies fonctions ; note OK/KO dans REQUESTS-D.md, corrige l'UI.
-3. Mets à jour la liste de clics de la démo (confirmation de version + vérifier l'export), 4 min 30.
+Tu es Soussia (D). Lis team/NEXT-Soussia-D.md. Tu ne modifies que app/ui/, tests/ui/ et REQUESTS-D.md.
+1. État « photo à saisir par le cabinet » sans proposition : motif + formulaire, avec un test.
+2. Lien de téléchargement de l'export approuvé côté client (derrière _b si la fonction de 7nech manque).
+python -m pytest -q (tout vert), puis scripts\pack.ps1 -Member D. Envoie le zip à Saif avant 01:45.
+Ensuite : répétition chronométrée ×2 et notes dans REQUESTS-D.md.
 ```
-**Zip :** `scripts\pack.ps1 -Member D` → Saif à **01:15**.
