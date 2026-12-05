@@ -1,53 +1,32 @@
-# Mission suivante — 7nech (B · métier) · à partir de mizan-v1.7 · livraison 00:30
+# Mission suivante — 7nech (B) · à partir de mizan-v1.8 · livraison 01:15
 
-État 22:45 : tes zips sont fusionnés (186 tests). Parcours complet OK avec le vrai modèle (1/3 → 2/3 → doublon →
-3/3 + journal ouvert → journal v2 → 2 026,000). **Objectif maintenant : finir le produit et le tester.**
-Repars de **mizan-v1.7**. Tu possèdes `app/dossiers/`, `tests/dossiers/`. Contrat à mettre à jour : `REQUESTS-B.md`.
+État 23:40 : ton zip est fusionné et **marche avec le vrai modèle** : refus → relance auto → nouvelle proposition ;
+rectificatif « à vérifier » → `confirm-version` 200 → 3/3 + journal ouvert ; export → `verify` OK (3 lignes,
+2 026,000) ; Leila → 404. Le CONTRACT §7 contient tes nouvelles fonctions et règles. Les 9 tests rouges restants sont
+ceux de Bilel et Soussia (ils les adaptent). Repars de **mizan-v1.8**.
 
-## 1. « L'expert confirme la version retenue » (cahier §2 et §4) — priorité
-Aujourd'hui `resolve_versions` remplace A-103 v1 par A-103-R tout seul. Le cahier : *« Même référence mais contenu
-divergent → version à comparer, possible rectificatif soumis à décision »* puis *« L'expert confirme la version retenue »*.
-- Rectificatif détecté → les deux versions restent visibles, la ligne bancaire passe **« à vérifier — rectificatif à
-  confirmer »** (pas encore justifiée).
-- `compare_versions(db, case, doc_a, doc_b) -> list[dict]` : par champ `{field, a, b, changed}` (HT, TVA, TTC, timbre,
-  net à payer, date, n°) pour la vue de Soussia.
-- `confirm_version(db, user, case, keep_doc_id, reason)` : comptable seulement, motif obligatoire, l'autre version →
-  `superseded` (jamais effacée), révision +1, audit `version.confirmed`, **relance l'analyse** (comme le journal).
-  Route `POST /api/cases/{id}/documents/{doc}/confirm-version` (form `reason`, csrf, `load_case_for`).
-- Doublon strict (même contenu photo/PDF) : reste automatique comme aujourd'hui, sans décision.
-- Tests : A-103-R déposée → 2/3 + 1 à vérifier ; confirmation → 3/3 + journal toujours ouvert ; client → 403 ;
-  version d'un autre dossier → 404 ; double confirmation → 409.
+## 1. « En attente de la décision du cabinet »
+Quand un rectificatif attend `confirm_version` et qu'il n'y a rien à demander au client, Bilel finit l'analyse sans
+proposition (il te dira le statut/raison qu'il pose). Côté métier :
+- statut et `status_reason` lisibles (« Version à confirmer : A-103 ou A-103-R »), jamais `manual_review` ;
+- dans la file, le motif de priorité dit « 1 version à confirmer » et ce dossier remonte (action du cabinet attendue) ;
+- test : rectificatif seul en attente → statut attendu, motif dans la file, aucune proposition, aucun message.
 
-## 2. Refus → nouvelle proposition (recette §10 : « refuser une relance et constater la boîte vide »)
-- Refus avec motif → boîte client vide, statut retour en revue, **analyse relancée automatiquement** pour qu'une
-  nouvelle proposition apparaisse (Bilel lit le motif du refus : expose-le, par ex.
-  `last_rejection(db, case) -> {proposal_id, kind, reason} | None`).
-- Test : refuser → 0 message ; nouvelle proposition (révision courante) ; l'approuver deux fois → 1 message.
+## 2. Export côté client (cahier §3 : « export autorisé, limité à sa portée »)
+Aujourd'hui Sami reçoit 403 sur l'export de son propre dossier. Décide avec Saif : soit le client peut télécharger un
+export **approuvé** de son dossier (et seulement le sien : Leila 404), soit on garde 403 et on l'écrit dans le
+CONTRACT. Propose ta réponse dans REQUESTS-B.md — pas de changement avant l'accord de Saif.
 
-## 3. Vérifier l'export (F11 · recette « réimporter l'export »)
-`verify_export(db, case, export_id) -> {lines: 3, totals: {...}, ok: bool, problems: []}` : relit le CSV réellement
-généré selon son schéma et recompare aux totaux retenus (2 026,000). Route `GET /api/cases/{id}/exports/{e}/verify`
-(comptable). Soussia met un bouton « Vérifier l'export ».
+## 3. Recette : un test de bout en bout « parcours §10 » dans tests/dossiers
+Un seul test qui enchaîne exactement le parcours du cahier §10 (faux modèle) : refuser → boîte vide → approuver ×2 →
+1 message → photo + saisie → 2/3 → PDF → 2/3 → rectificatif → confirmer → 3/3 + journal ouvert → journal v2 →
+synthèse → export → verify OK → « redémarrage » (nouvelle session sur le même fichier) → tout identique.
 
-## 4. Tests de recette à ajouter (noms dans REQUESTS-B.md)
-- Une nouvelle pièce déposée **après** approbation de la synthèse → la synthèse approuvée reste, mais le dossier
-  revient en analyse et l'export n'est plus autorisé tant qu'une nouvelle synthèse n'est pas approuvée.
-- Ligne Excel dupliquée (`demo/tests/journal_ligne_dupliquee.xlsx`) → `duplicate`, comptée une fois.
-- Facture non payée au journal sans débit → `no_debit` informatif, **pas** de relance pour ça.
-
-## Prompt à coller dans Claude Code
+## Prompt
 ```
-Tu es 7nech (B, métier) du projet Mizan. Lis CLAUDE.md, docs/CONTRACT.md, team/ETAT-2130.md et team/NEXT-7nech-B.md.
-Tu ne modifies que app/dossiers/ et tests/dossiers/ ; tout besoin ailleurs va dans REQUESTS-B.md.
-Dans l'ordre, avec des tests pytest pour chaque point :
-1. Rectificatif soumis à décision : compare_versions, confirm_version (+ route, relance de l'analyse), ligne
-   « à vérifier » tant que non confirmé. Le doublon strict reste automatique.
-2. Refus -> relance automatique de l'analyse + last_rejection pour Bilel.
-3. verify_export (+ route) : relit le CSV généré et recompare les totaux.
-4. Les 3 tests de recette de la section 4.
-Écris dans REQUESTS-B.md les signatures exactes pour Bilel et Soussia.
-Après chaque étape : python -m pytest -q. Résume : fait, fichiers, commande, résultat.
+Tu es 7nech (B). Lis team/NEXT-7nech-B.md et docs/CONTRACT.md §7. Tu ne modifies que app/dossiers/ et tests/dossiers/.
+1. Statut « en attente de la décision du cabinet » + motif dans la file, avec un test.
+2. Écris ta proposition sur l'export côté client dans REQUESTS-B.md (sans changer le code).
+3. Un test bout en bout du parcours §10 (faux modèle). python -m pytest -q (tests/dossiers tout vert).
 ```
-
-**Zip :** `scripts\pack.ps1 -Member B` → Saif à **00:30**. Envoie tout de suite à Bilel et Soussia le passage
-« For Bilel / For Soussia » de ton REQUESTS-B.md dès que les signatures sont fixées.
+**Zip :** `scripts\pack.ps1 -Member B` → Saif à **01:15**.
