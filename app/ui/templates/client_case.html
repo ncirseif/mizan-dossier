@@ -59,8 +59,8 @@
       {# a new piece on a closed case reopens it (B): the form stays open #}
       <form method="post" action="/client/cases/{{ view.case.id }}/documents" enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <label for="fl">{{ t('files', lang) }}</label>
         <div class="filepick">
-          <label for="fl">{{ t('files', lang) }}</label>
           <input id="fl" type="file" name="files" multiple accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx,application/pdf,image/*,text/csv"
                  data-list="fl-names" aria-describedby="fl-h">
           <input id="fl-cam" type="file" name="files" accept="image/*" capture="environment" hidden data-list="fl-names">

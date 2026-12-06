@@ -426,3 +426,73 @@ input[type=file]:focus-visible { outline: 2px solid var(--accent); outline-offse
 [hidden] { display: none !important; }
 /* Long file names in document lists wrap instead of widening the page */
 .files-list li, .files-list strong, .doclist .doc-name, .docname, .case-list a, .mail-head strong { overflow-wrap: anywhere; min-width: 0; }
+
+/* ======================================================================================
+   Alignment: one starting edge per page.
+   The page wrapper (main) owns the side padding and the width. Inside it, the crumbs, the page header and every
+   section of the main reading column start on the same edge: those sections are not boxed and have no own padding.
+   Only a secondary region in its own column (proof, totals, the client's lists) is a framed panel.
+   Logical properties only, so Arabic mirrors to the right edge.
+   ====================================================================================== */
+:root { --page-pad: var(--s6); --section-gap: var(--s6); --form-max: 44rem; }
+.main-col main { padding-inline: var(--page-pad); }
+@media (max-width: 1023px) { :root { --page-pad: var(--s4); } }
+
+/* Flat sections: same edge as the title, separated by space and one hairline instead of a box */
+.flat, .sheet, .scoreboard, .progress-band,
+.review-grid > .stack > .card, .decide-grid > #proposal, section[aria-labelledby="t-trace"],
+.client-grid > .stack:first-child > .card, .flow-single > .stack > .card {
+  background: transparent; border: 0; border-radius: 0; box-shadow: none; padding: 0; }
+.review-grid > .stack > .card + .card, .client-grid > .stack:first-child > .card + .card, .flow-single > .stack > .card + .card,
+.flow-single > .stack + .stack > .card:first-child {
+  margin-top: var(--section-gap); padding-top: var(--section-gap); border-top: 1px solid var(--hair); }
+section[aria-labelledby="t-trace"] { margin-top: var(--section-gap); padding-top: var(--section-gap); border-top: 1px solid var(--hair); }
+.decide-grid { margin-top: var(--section-gap); padding-top: var(--section-gap); border-top: 1px solid var(--hair); }
+#proposal { border-top: 0; }
+.review-grid, .client-grid, .decide-grid { gap: var(--s6); }
+
+/* Scoreboard: a flat band under the header, its numbers on the same edge */
+.scoreboard { padding-block: 0 var(--s5); margin-bottom: var(--s5); border-bottom: 1px solid var(--hair); }
+.attention { margin-bottom: var(--s5); }
+.attention:not(:has(> *)) { display: none; }
+
+/* Single column for sequential pages (client file, security proofs) */
+.client-case-grid, .flow-single { display: block; }
+.client-case-grid > .stack + .stack { margin-top: var(--section-gap); padding-top: var(--section-gap); border-top: 1px solid var(--hair); }
+.client-case-grid > .stack > .card { background: transparent; border: 0; border-radius: 0; box-shadow: none; padding: 0; }
+.client-case-grid > .stack > .card + .card { margin-top: var(--section-gap); padding-top: var(--section-gap); border-top: 1px solid var(--hair); }
+.progress-band { padding-bottom: var(--s5); margin-bottom: var(--s5); border-bottom: 1px solid var(--hair); }
+
+/* Forms keep a reading width and start on the same edge as the heading */
+.client-grid form, .client-case-grid form, .flat form { max-width: var(--form-max); }
+.client-case-grid .filepick, .client-grid .filepick { max-width: var(--form-max); }
+.actions { justify-content: flex-start; }
+
+/* Tables use the full width; their first column starts on the edge (the cell padding moves inside) */
+.sheet, .review-grid > .stack > .card, .flow-single .card { overflow: visible; }
+.sheet table th:first-child, .sheet table td:first-child,
+.review-grid > .stack > .card table th:first-child, .review-grid > .stack > .card table td:first-child,
+.flow-single table th:first-child, .flow-single table td:first-child { padding-inline-start: 0; }
+table.match tr.selected td:first-child, table.match tr[aria-current] td:first-child { padding-inline-start: .5rem; }
+
+/* Secondary panels (own column): framed, so their inner edge is their own */
+.review-grid > aside .card, .decide-grid .side-col .card, .client-grid > .side-col .card {
+  background: var(--paper); border: 1px solid var(--hair); border-radius: var(--r-lg); padding: var(--s5); }
+
+/* Header: title + description together, the actions at the far end; when they wrap they start on the same edge */
+.page-head { align-items: flex-end; }
+.page-actions { justify-content: flex-start; }
+@media (max-width: 700px) {
+  .scoreboard { padding-bottom: var(--s4); }
+  .review-grid > aside .card, .decide-grid .side-col .card, .client-grid > .side-col .card { padding: var(--s4); }
+}
+
+/* Guest pages: the bar's content and the page share one centred container */
+.guestbar { padding-inline: max(var(--s4), calc((100% - 64rem) / 2 + var(--s4))); }
+.error-card { margin-inline: 0; }
+.review-grid > .stack > .card table.match tr.selected td:first-child,
+.review-grid > .stack > .card table.match tr[aria-current] td:first-child { padding-inline-start: .6rem; }
+table.match .docname { overflow-wrap: normal; word-break: normal; }   /* breaks at the _<wbr> points the template provides */
+@media (min-width: 701px) { .card > table { display: table; width: 100%; } }   /* full width; on phones it scrolls in place */
+.login-split { margin-inline: 0; max-width: none; }   /* starts on the same edge as the brand in the bar above */
+@media (max-width: 700px) { .guest-main { padding-inline: var(--s4); } }   /* same edge as the bar's brand */
