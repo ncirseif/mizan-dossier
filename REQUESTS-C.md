@@ -1,4 +1,65 @@
-# C (agent) — results and requests · v1.8 + C (6 Dec 2026, 01:15 delivery)
+# C (agent) — last mission (NEXT-Bilel-C, 6 Dec 2026, 01:45 delivery) — no code change in app/agent
+
+Base: v1.8 + mizan-C-0009 (latest zip; no v1.9 here). `app/agent/` and `tests/agent/` are unchanged since 0009.
+`python -m pytest -q` → 219 passed, 2 failed (the same 2 from D's `tests/ui`, B's new rule; all of `tests/agent` green).
+
+## 1. Demo procedure — the model on the phone hotspot (for Saif)
+Checked now on this laptop: Ollama listens on `0.0.0.0:11434` (a call from this laptop to its own LAN IP answers 200:
+this proves the listener, not that another laptop gets through), `OLLAMA_KEEP_ALIVE=-1` (model stays loaded forever,
+better than 2h: `ollama ps` → UNTIL Forever), sleep on mains = never. Firewall: rule « Ollama Mizan » (port 11434, only
+Saif's IP, Domain/Private/Public). A hotspot network is **Public** (Esprit is Public too) and there is no Block rule
+for Ollama. ⚠ BUT Windows also has two automatic program rules « ollama.exe » **Allow, Public, any remote IP**
+(TCP+UDP). Today anyone on the same Wi-Fi can reach the model, not only Saif. For the hotspot that only helps
+reachability. To really restrict it (admin): `Get-NetFirewallRule -DisplayName ollama.exe | Disable-NetFirewallRule`
+(then step 2 below is the only door). **Not yet tried on the hotspot** (it needs both laptops on the phone). Do these 5 lines
+at the venue, in order:
+```
+1. Bilel (both laptops on the hotspot):  ipconfig | findstr IPv4        -> note the Wi-Fi IP = <IP-B> ; Saif notes his = <IP-S>
+2. Bilel, ADMIN PowerShell:  netsh advfirewall firewall set rule name="Ollama Mizan" new remoteip=<IP-S>
+3. Saif:  curl.exe http://<IP-B>:11434/api/tags      (must list qwen3:8b) ; then in .env  MIZAN_LLM_BASE_URL=http://<IP-B>:11434/v1  and restart uvicorn
+4. Bilel, 5 min before the pitch:  ollama run qwen3:8b "ok"  then  ollama ps   (UNTIL = Forever ; if not: quit Ollama from the tray, start it from the Start menu)
+5. Saif:  python scripts/check_llm.py   (OK = model answers) ; Bilel's laptop on the charger, lid open, Ollama open
+```
+If the phone isolates its clients (step 3 times out with the firewall right): Saif turns on the Windows « Mobile
+hotspot » of his laptop instead (Bilel joins it, usually 192.168.137.x) and redo steps 1–3. If nothing works: Plan B below.
+
+## 2. Plan B — model down during the demo → manual review → relaunch (checked, nothing to code)
+Script `mizan-tools-C/planb.py`: real routes (`POST /cabinet/cases/{id}/analyze` + the case page), the app pointed at a dead
+port (= Bilel's laptop unreachable). Ollama itself was not stopped.
+| Step | Time | Result |
+|---|---|---|
+| Model unreachable, expert clicks « Relancer l'analyse » | **2.9 s** | `manual_review` · « Modèle injoignable (http://…) : vérifiez le réseau / Ollama — revue manuelle (pièces lues et rapprochements conservés) » · page shows the **« IA indisponible »** banner + « Revue manuelle » · 0 proposal · links computed by the rules: Atlas justified / Sahel missing / Cap conflict |
+| Model back, same button | 11 s | `waiting_validation` · **same revision (4)** · same links · reminder « Pièces manquantes et écarts — novembre 2026 » · banner gone |
+Earlier test (v1.7, Ollama killed in the middle of an analysis): manual review 2 s after the cut, same result after relaunch.
+What to say on stage: « le modèle est coupé : le dossier passe en revue manuelle, rien n'est envoyé, les calculs restent ;
+on relance, même résultat ».
+
+## 3. README IA (numbers measured on 6 Dec 2026 01:10, this laptop, real workflow)
+- **Model:** `qwen3:8b`, local, via Ollama (RTX 4050 6 GB, 30 % CPU / 70 % GPU, context 4096). One entry point:
+  `app.agent.llm.chat()`. Provider set in `.env` (Ollama by default; OpenAI-compatible or Claude possible, not used).
+- **What the model receives:** the client's request, the text of the (fictitious) documents and bank lines, the agent's
+  tool results. Everything goes through `privacy.safe_chat()`: tax ID (matricule fiscal), RIB/IBAN, phone, address
+  and email are replaced by tokens `[MF_1]`, `[RIB_1]`, `[TEL_1]`, `[ADR_1]`, `[EMAIL_1]` before sending. The token table stays
+  in memory on the server for one analysis. Instructions found inside a document are removed and raise an alert (`guard.py`).
+  The cabinet can see exactly what was sent on `/cabinet/sent-data` (tokens only).
+- **Never sent:** photos, except to a LOCAL vision model if one is set in `MIZAN_VISION_MODEL` (pixels cannot be masked;
+  a remote model gets photos only with `MIZAN_ALLOW_REMOTE_PHOTOS=1`). For the demo none is set, so the photo is never
+  sent: the expert types its fields in. Also never sent: passwords, keys, `.env`. The model never sends, approves, exports or chooses a recipient. Amounts, matching and totals
+  are computed by code (`checks.py`, `matching.py`), never by the model.
+- **Latency (full demo path, 7 analyses, 172 s):** 45 · 20 · 21 · 24 · 22 · 18 · 23 s → **average 25 s, max 45 s**
+  (the first analysis reads 4 documents; the next ones take 18–24 s). Saif measured 17–25 s on his side.
+  Model down → manual review in **3 s**.
+- **Tokens:** full path = 55 calls · **77 102 tokens in · 2 024 out** → about **11 000 in / 290 out per analysis**.
+- **Cost:** **0 TND** (local model, no API). If the same tokens went to a paid API (Anthropic list prices per million
+  tokens in/out: Haiku 5.5 $0.10/$0.50, Sonnet 5.5 $2/$10, Opus 5.5 $4/$20): full path ≈ **$0.009 (Haiku) · $0.17 (Sonnet)
+  · $0.35 (Opus)**; one analysis ≈ $0.001 / $0.025 / $0.05.
+- **Batch of 25 payments** (`demo/batch/`, 25 debits + 24 PDF): **65 s** for one analysis, 31 calls, 18 807 in / 931 out,
+  **23 justified · 1 missing · 1 conflict = the truth file, 0 difference** (`tests/agent/batch_truth.json`). About
+  2.6 s per payment; on a paid API ≈ $0.002 (Haiku) · $0.05 (Sonnet) · $0.09 (Opus).
+
+---
+
+# v1.8 + C (6 Dec 2026, 01:15 delivery) — history
 
 `python -m pytest -q` → **219 passed, 2 failed**. The 2 failures are D's (`tests/ui/test_pages.py::
 test_version_diff_and_stale_proposal`, `::test_confirm_version_calls_b_with_reason_then_restarts`). They already
