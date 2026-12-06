@@ -9,8 +9,12 @@ document.addEventListener("DOMContentLoaded", () => {
   // Disable submit buttons after the click (UX only: the server already prevents double effects).
   // Deferred: a button disabled during the submit event is dropped from the form data (name="action").
   document.querySelectorAll("form").forEach((f) => {
-    f.addEventListener("submit", () => {
-      setTimeout(() => f.querySelectorAll("button[type=submit]").forEach((b) => { b.disabled = true; }), 0);
+    f.addEventListener("submit", (e) => {
+      const clicked = e.submitter;   // the button that sent the form shows a spinner (same width), the others just disable
+      setTimeout(() => f.querySelectorAll("button[type=submit]").forEach((b) => {
+        b.disabled = true;
+        if (b === clicked || (!clicked && f.querySelectorAll("button[type=submit]").length === 1)) b.dataset.busy = "1";
+      }), 0);
     });
   });
 
@@ -87,7 +91,24 @@ document.addEventListener("DOMContentLoaded", () => {
       document.querySelectorAll(`input[type=file][data-list="${input.dataset.list}"]`).forEach((i) => {
         Array.from(i.files).forEach((f) => names.push(f.name));
       });
-      out.textContent = names.join(" · ");
+      // Display only: the files themselves stay in the native inputs and are sent by the form as before
+      out.replaceChildren();
+      if (!names.length) return;
+      const count = document.createElement("li");
+      count.className = "file-count";
+      count.textContent = names.length === 1 ? (out.dataset.one || "1") : (out.dataset.many || "{n}").replace("{n}", names.length);
+      out.appendChild(count);
+      names.forEach((n) => {
+        const li = document.createElement("li");
+        li.className = "file-chip";
+        const ico = document.createElement("span");
+        ico.className = "ico ico-paperclip";
+        ico.setAttribute("aria-hidden", "true");
+        const txt = document.createElement("span");
+        txt.textContent = n;
+        li.append(ico, txt);
+        out.appendChild(li);
+      });
     });
   });
 

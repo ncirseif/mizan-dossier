@@ -60,13 +60,13 @@
       <form method="post" action="/client/cases/{{ view.case.id }}/documents" enctype="multipart/form-data">
         <input type="hidden" name="csrf_token" value="{{ csrf }}">
         <div class="filepick">
-          <label for="fl" class="sr-only">{{ t('files', lang) }}</label>
+          <label for="fl">{{ t('files', lang) }}</label>
           <input id="fl" type="file" name="files" multiple accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx,application/pdf,image/*,text/csv"
                  data-list="fl-names" aria-describedby="fl-h">
           <input id="fl-cam" type="file" name="files" accept="image/*" capture="environment" hidden data-list="fl-names">
           <button type="button" class="btn btn-ghost camera" data-camera-for="fl-cam"><span class="ico ico-camera" aria-hidden="true"></span> {{ t('take_photo', lang) }}</button>
           <p class="hint" id="fl-h">{{ t('files_hint', lang) }}</p>
-          <p class="small" id="fl-names" aria-live="polite"></p>
+          <ul class="file-list" id="fl-names" aria-live="polite" data-one="{{ t('files_one', lang) }}" data-many="{{ t('files_many', lang) }}"></ul>
         </div>
         <div class="actions"><button class="btn btn-primary btn-lg" type="submit">{{ t('send', lang) }} →</button></div>
       </form>

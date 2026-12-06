@@ -294,3 +294,135 @@ html { scroll-padding-top: var(--s4); }
 .card > table { display: block; max-width: 100%; overflow-x: auto; }
 .flash, .mono { overflow-wrap: anywhere; }
 pre.payload-body, pre.proof { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
+
+/* ======================================================================================
+   Controls: fields, buttons, file chooser. One system for every form in the app.
+   ====================================================================================== */
+:root { --field-h: 2.75rem; --field-h-dense: 2.35rem; --ring: 0 0 0 3px rgba(184, 138, 59, .35); --ok-strong: #12693f; --bad-strong: #a92b22; }
+
+/* ---------- Labels and helper text ---------- */
+label { display: block; margin: var(--s4) 0 .35rem; font-size: .9rem; font-weight: 650; color: var(--navy); line-height: 1.3; }
+form > label:first-of-type, .pf label, .field label { margin-top: 0; }
+.hint { margin: .35rem 0 0; font-size: .84rem; color: var(--ink-2); line-height: 1.4; }
+
+/* ---------- Text fields, password, month, textarea ---------- */
+input[type=text], input[type=password], input[type=month], input[type=number], input:not([type]), textarea, select {
+  display: block; width: 100%; min-height: var(--field-h); padding: .55rem .8rem; font: inherit; font-size: 1rem; line-height: 1.4;
+  color: var(--ink); background: var(--paper); border: 1px solid var(--hair-2); border-radius: var(--r-md); box-shadow: none;
+  transition: border-color .12s, box-shadow .12s, background-color .12s; }
+textarea { min-height: 8rem; resize: vertical; line-height: 1.55; }
+input::placeholder, textarea::placeholder { color: var(--ink-3); opacity: 1; }
+input[type=text]:hover, input[type=password]:hover, input[type=month]:hover, textarea:hover { border-color: #aeb7c4; }
+input[type=text]:focus, input[type=password]:focus, input[type=month]:focus, textarea:focus, select:focus {
+  outline: none; border-color: var(--navy-2); box-shadow: var(--ring); }
+input:focus-visible, textarea:focus-visible { outline: none; box-shadow: var(--ring); }
+input[type=month]::-webkit-calendar-picker-indicator { cursor: pointer; opacity: .65; padding: .2rem; border-radius: 6px; }
+input[type=month]::-webkit-calendar-picker-indicator:hover { opacity: 1; background: #eef0f3; }
+input[disabled], textarea[disabled] { background: #f1f3f5; color: var(--ink-3); border-color: var(--hair); cursor: not-allowed; }
+input[readonly], textarea[readonly] { background: var(--canvas); border-style: dashed; }
+input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--ink); -webkit-box-shadow: 0 0 0 100px #fdf8ec inset, var(--ring); caret-color: var(--ink); }
+/* Invalid after the person has interacted: red border + the browser's own message (text), never colour alone */
+input:user-invalid, textarea:user-invalid, [aria-invalid="true"] { border-color: var(--bad); background: #fffafa; }
+input:user-invalid:focus, textarea:user-invalid:focus { box-shadow: 0 0 0 3px rgba(194, 53, 43, .25); }
+/* Numbers and dates in fields read left-to-right even in Arabic */
+input.num { font-variant-numeric: tabular-nums; }
+
+/* Dense rows (reason + action on one line: reject, confirm a version) */
+.inline-field { display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--s2); }
+.inline-field input { flex: 1 1 14rem; min-width: 0; min-height: var(--field-h-dense); }
+.inline-field .btn { min-height: var(--field-h-dense); flex: 0 0 auto; }
+.pf-grid { gap: var(--s3) var(--s4); }
+.pf input { min-height: var(--field-h-dense); }
+
+/* ---------- Buttons: primary, approve, secondary, text, destructive ---------- */
+.btn { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 2.6rem;
+  padding: .5rem 1.05rem; font: inherit; font-size: .95rem; font-weight: 650; line-height: 1.2; text-decoration: none; cursor: pointer;
+  border: 1px solid transparent; border-radius: var(--r-md); box-shadow: none; transform: none; filter: none;
+  transition: background-color .12s, border-color .12s, color .12s, box-shadow .12s; }
+.btn:hover:not(:disabled) { transform: none; filter: none; text-decoration: none; }
+.btn:active:not(:disabled) { transform: translateY(1px); }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: none; }
+.btn-lg { min-height: 3rem; padding: .65rem 1.4rem; font-size: 1.02rem; }
+.btn-sm { min-height: 2.1rem; padding: .25rem .7rem; font-size: .86rem; }
+/* primary: the one main step of a screen */
+.btn-primary { background: var(--navy); border-color: var(--navy); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: var(--navy-2); border-color: var(--navy-2); }
+.btn-primary:active:not(:disabled) { background: #0a1729; }
+/* approve / confirm: the human decision that has an effect */
+.btn-ok { background: var(--ok-strong); border-color: var(--ok-strong); color: #fff; }
+.btn-ok:hover:not(:disabled) { background: #0e5a35; border-color: #0e5a35; }
+.btn-ok:active:not(:disabled) { background: #0b4a2b; }
+/* secondary */
+.btn-ghost, .btn:not(.btn-primary):not(.btn-ok):not(.btn-danger):not(.btn-ghost) { background: var(--paper); border-color: var(--hair-2); color: var(--navy); }
+.btn-ghost:hover:not(:disabled), .btn:not(.btn-primary):not(.btn-ok):not(.btn-danger):not(.btn-ghost):hover:not(:disabled) {
+  background: #f2f4f7; border-color: #aeb7c4; }
+.btn-ghost:active:not(:disabled) { background: #e9ecf0; }
+/* destructive (refuse): outlined red, filled on hover so the consequence is felt */
+.btn-danger { background: var(--paper); border-color: #e2a29c; color: var(--bad-strong); }
+.btn-danger:hover:not(:disabled) { background: var(--bad-strong); border-color: var(--bad-strong); color: #fff; }
+.btn-danger:active:not(:disabled) { background: #8e231c; }
+/* disabled: visible but clearly inactive (the reason is always written next to it on this app) */
+.btn:disabled, .btn[disabled] { opacity: 1; cursor: not-allowed; background: #eef0f3; border-color: var(--hair); color: #8a93a3; box-shadow: none; }
+/* busy: the server is processing a submitted form; width stays the same, a spinner replaces the label */
+.btn[data-busy] { color: transparent !important; }
+.btn[data-busy] > * { visibility: hidden; }
+.btn[data-busy]::after { content: ""; position: absolute; inset: 0; margin: auto; width: 1.1rem; height: 1.1rem; border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, .45); border-top-color: #fff; animation: mz-spin .7s linear infinite; }
+.btn-ghost[data-busy]::after, .btn-danger[data-busy]::after { border-color: rgba(16, 35, 63, .2); border-top-color: var(--navy); }
+.btn[data-busy]:disabled { background: inherit; }
+.btn-primary[data-busy] { background: var(--navy); } .btn-ok[data-busy] { background: var(--ok-strong); }
+@keyframes mz-spin { to { transform: rotate(360deg); } }
+/* text actions */
+a { text-underline-offset: 3px; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+/* icon-only correction toggle (✎): a real target with a visible focus ring; its name is in the hidden label */
+details.correct > summary { display: inline-grid; place-items: center; min-width: 2rem; min-height: 2rem; padding: 0 .4rem; border-radius: var(--r-sm);
+  color: var(--navy-2); border: 1px solid transparent; }
+details.correct > summary:hover { background: #eef0f3; border-color: var(--hair); }
+details.correct > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+details.correct[open] > summary { background: var(--accent-soft); border-color: #ead9b8; }
+details.correct form { margin-top: var(--s2); padding: var(--s3); border: 1px solid var(--hair); border-radius: var(--r-md); background: #fcfcfd; }
+details.jcorrect > summary { display: inline-flex; min-height: 2.4rem; padding: .35rem .8rem; border: 1px solid var(--hair-2); background: var(--paper);
+  font-weight: 650; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin-top: var(--s4); }
+
+/* ---------- File chooser ---------- */
+/* Simple attachment look for every native file input */
+input[type=file] { display: block; width: 100%; max-width: 100%; min-height: var(--field-h); padding: .35rem; font: inherit; font-size: .92rem;
+  color: var(--ink-2); background: var(--paper); border: 1px solid var(--hair-2); border-radius: var(--r-md); cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; }
+input[type=file]::file-selector-button { font: inherit; font-size: .9rem; font-weight: 650; min-height: 2.1rem; margin-inline-end: .8rem;
+  padding: .35rem .9rem; color: var(--navy); background: #eef0f3; border: 1px solid var(--hair-2); border-radius: var(--r-sm); cursor: pointer;
+  transition: background-color .12s, border-color .12s; }
+input[type=file]:hover::file-selector-button { background: #e3e7ec; border-color: #aeb7c4; }
+input[type=file]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: none; }
+/* Dedicated upload panels (new request, add documents): the picker gets room, a clear target and the chosen files listed */
+.filepick { display: grid; gap: var(--s3); padding: var(--s4); border: 1.5px dashed #c3cad5; border-radius: var(--r-lg); background: #fafbfc; }
+.filepick:focus-within { border-color: var(--navy-2); background: #f7f9fc; }
+.filepick input[type=file] { min-height: 3.6rem; padding: .7rem; border-style: solid; background: var(--paper); font-size: .95rem; }
+.filepick input[type=file]::file-selector-button { min-height: 2.4rem; padding: .45rem 1.1rem; background: var(--navy); color: #fff; border-color: var(--navy); }
+.filepick input[type=file]:hover::file-selector-button { background: var(--navy-2); border-color: var(--navy-2); }
+.filepick .camera { justify-self: start; }
+.filepick .hint { margin: 0; }
+.file-list { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0; padding: 0; list-style: none; }
+.file-list:empty { display: none; }
+.file-list .file-count { flex-basis: 100%; font-size: .84rem; font-weight: 650; color: var(--navy); }
+.file-chip { display: inline-flex; align-items: center; gap: .4rem; max-width: 100%; padding: .3rem .65rem; border-radius: 999px;
+  background: var(--paper); border: 1px solid var(--hair-2); font-size: .85rem; color: var(--ink); }
+.file-chip .ico { flex: none; width: .95rem; height: .95rem; color: var(--ink-2); }
+.file-chip span { min-width: 0; overflow-wrap: anywhere; }
+
+/* ---------- Touch: comfortable targets on phones, compact on desktop ---------- */
+@media (max-width: 700px) {
+  .btn, .inline-field .btn, .btn-sm { min-height: var(--tap); }
+  .inline-field input, .pf input { min-height: var(--field-h); }
+  .inline-field .btn { flex: 1 1 100%; }
+  .actions .btn { flex: 1 1 auto; }
+  details.correct > summary { min-width: var(--tap); min-height: var(--tap); }
+}
+@media (prefers-reduced-motion: reduce) { .btn[data-busy]::after { animation-duration: 2s; } }
+/* The hidden attribute always wins (the camera input is opened by its button, never shown) */
+[hidden] { display: none !important; }
+/* Long file names in document lists wrap instead of widening the page */
+.files-list li, .files-list strong, .doclist .doc-name, .docname, .case-list a, .mail-head strong { overflow-wrap: anywhere; min-width: 0; }

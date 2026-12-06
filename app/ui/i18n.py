@@ -37,6 +37,8 @@ _T: dict[str, tuple[str, str, str]] = {
     "account": ("Compte", "Account", "الحساب"),
     "projector_short": ("Texte agrandi", "Larger text", "نص أكبر"),
     "nav_security": ("Sécurité", "Security", "الأمان"),
+    "files_one": ("1 fichier sélectionné", "1 file selected", "ملف واحد محدد"),
+    "files_many": ("{n} fichiers sélectionnés", "{n} files selected", "{n} ملفات محددة"),
     "in_case": ("Dans ce dossier", "In this file", "في هذا الملف"),
     "nav_reconcile": ("Rapprochement", "Reconciliation", "المطابقة"),
     "nav_decision": ("Décision", "Decision", "القرار"),
