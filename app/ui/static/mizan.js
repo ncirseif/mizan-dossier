@@ -126,6 +126,60 @@ document.addEventListener("DOMContentLoaded", () => {
     el.src = el.dataset.src;
   })();
 
+  // Alerts: the leading symbol becomes an icon chip, and each alert can be dismissed (it stays in the page without JS)
+  const closeLabel = { fr: "Fermer", ar: "إغلاق", en: "Close" }[(document.documentElement.lang || "fr").slice(0, 2)] || "Fermer";
+  document.querySelectorAll(".flash").forEach((fl) => {
+    const first = fl.firstChild;
+    if (first && first.nodeType === 3) {
+      const m = first.nodeValue.match(/^\s*([✓⚠↻])\s*/);
+      if (m) {
+        first.nodeValue = first.nodeValue.slice(m[0].length);
+        const ico = document.createElement("span");
+        ico.className = "flash-ico";
+        ico.setAttribute("aria-hidden", "true");
+        ico.textContent = m[1];
+        const text = document.createElement("span");
+        text.className = "flash-text";
+        while (fl.firstChild) text.appendChild(fl.firstChild);
+        fl.append(ico, text);
+      }
+    }
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "flash-close";
+    x.setAttribute("aria-label", closeLabel);
+    x.textContent = "×";
+    x.addEventListener("click", () => {
+      fl.classList.add("is-leaving");
+      fl.addEventListener("animationend", () => fl.remove(), { once: true });
+      setTimeout(() => fl.remove(), 400);
+    });
+    fl.appendChild(x);
+  });
+
+  // Surfaces rise in as they enter the viewport (not while the page auto-refreshes, not with reduced motion)
+  const calm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!calm && document.body.dataset.autorefresh !== "1" && "IntersectionObserver" in window) {
+    const targets = document.querySelectorAll(
+      "#main .scoreboard, #main .recon, #main .evidence, #main #proposal, #main .decide-grid > .side-col > .card," +
+      " #main section[aria-labelledby='t-trace'], #main .review-grid > .card, #main .sheet, #main .progress-band," +
+      " #main .client-grid .card, #main .client-case-grid > .stack > .card, #main .flow-single .card, #main .how-fold");
+    document.documentElement.classList.add("mz-motion");
+    let firstScreen = 0;
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (!en.isIntersecting) return;
+        io.unobserve(en.target);
+        if (en.boundingClientRect.top < window.innerHeight && firstScreen < 4) en.target.classList.add("d" + firstScreen++);
+        en.target.classList.add("is-in");
+      });
+    }, { rootMargin: "0px 0px -40px 0px" });
+    targets.forEach((t) => { t.classList.add("mz-reveal"); io.observe(t); });
+    // an in-page jump (#proposal, #proof) must never land on an invisible surface
+    window.addEventListener("hashchange", () => targets.forEach((t) => t.classList.add("is-in")));
+    setTimeout(() => targets.forEach((t) => { if (t.getBoundingClientRect().top < window.innerHeight) t.classList.add("is-in"); }), 1200);
+  }
+
   // Auto-refresh while the agent is analyzing (do not reload while the user is typing)
   if (document.body.dataset.autorefresh === "1") {
     setTimeout(function again() {
