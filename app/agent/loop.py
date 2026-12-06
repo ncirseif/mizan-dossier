@@ -252,6 +252,7 @@ class AgentRun:
         parsed: dict[int, dict] = {}
         masked: dict[int, list[str]] = {}
         vision = extract.vision_model()
+        ocr_read: dict[int, str] = {}      # doc id -> how the photo was read by the local OCR (for the trace)
         client_mf = self.case.client.matricule_fiscal if self.case.client else None
         asked: dict[int, list[str]] = {}
         for rd in todo:
@@ -260,6 +261,14 @@ class AgentRun:
                 masked[rd.doc.id] = [self.masker.mask(guard.neutralize(p)) for p in rd.pages]
                 asked[rd.doc.id] = extract.fields_for_model(parsed[rd.doc.id], rd.pages)
                 if asked[rd.doc.id]:  # parser confirmed everything -> no model call for this invoice
+                    jobs.append((rd, extract.model_input_for_pages(masked[rd.doc.id]), None, asked[rd.doc.id]))
+            elif not vision and rd.image and (text := self._ocr(rd, ocr_read)):
+                # photo read on this laptop: from here on it is treated exactly like a PDF page
+                rd.pages = [text]
+                parsed[rd.doc.id] = extract.parse_invoice(rd.pages, client_mf)
+                masked[rd.doc.id] = [self.masker.mask(guard.neutralize(p)) for p in rd.pages]
+                asked[rd.doc.id] = extract.fields_for_model(parsed[rd.doc.id], rd.pages)
+                if asked[rd.doc.id]:
                     jobs.append((rd, extract.model_input_for_pages(masked[rd.doc.id]), None, asked[rd.doc.id]))
             elif vision:
                 parsed[rd.doc.id] = {}
@@ -287,7 +296,15 @@ class AgentRun:
         for rd in todo:
             res = results.get(rd.doc.id)
             data, latency, calls = res if res else (None, 0.0, 0)
-            if rd.kind == "image":
+            ocr_values = None
+            if rd.doc.id in ocr_read:
+                ocr_values = extract.merge(parsed[rd.doc.id], data, rd.pages, masked.get(rd.doc.id))
+                pay = ocr_values.get("amount_payable")
+                if not (pay and pay.value_millimes):
+                    # no « montant à payer » read: the engine would compare the TTC to the debit and show a false
+                    # gap -> the photo goes back to the cabinet (manual entry), exactly as before
+                    ocr_values = None
+            if rd.kind == "image" and ocr_values is None:
                 money_ok = data and any(extract._model_value(n, data.get(n))[0] for n in ("amount_payable", "total_ttc"))
                 if not money_ok:
                     if vision and not self.llm_down:
@@ -296,6 +313,7 @@ class AgentRun:
                         out = f"Photo « {rd.doc.original_name} » non lue par le modèle de vision : copie lisible demandée"
                     else:
                         why = ("modèle indisponible" if self.llm_down
+                               else "texte lu par l'OCR local insuffisant (montant non lisible)" if rd.doc.id in ocr_read
                                else "aucun modèle de vision local ; une photo n'est jamais envoyée à un service distant")
                         rd.doc.status_reason = (f"À vérifier par le cabinet : photo non lue automatiquement ({why}). "
                                                 f"Saisissez les champs : {', '.join(PHOTO_FIELDS_TO_TYPE)}.")[:300]
@@ -312,6 +330,14 @@ class AgentRun:
                     continue
                 values = extract.merge({}, data, None, photo=True)
                 mode = f"vision ({vision}) · {latency:.1f} s · champs « à vérifier » (pas de texte pour vérifier les citations)"
+            elif ocr_values is not None:
+                values = ocr_values
+                mode = (f"OCR local ({ocr_read[rd.doc.id]}, la photo ne quitte pas le poste) + parseur"
+                        + (f" + IA sur le texte masqué pour {', '.join(asked[rd.doc.id])} · {latency:.1f} s"
+                           if data is not None else " seul" if not asked.get(rd.doc.id)
+                           else " (" + ("modèle indisponible" if self.llm_down else "réponse IA invalide") + ")"))
+                if rd.doc.status == DocStatus.ACTIVE:
+                    rd.doc.status_reason = "Photo lue par l'OCR local : valeurs citées depuis le texte reconnu"
             else:
                 values = extract.merge(parsed[rd.doc.id], data, rd.pages, masked.get(rd.doc.id))
                 if data is not None:
@@ -327,6 +353,16 @@ class AgentRun:
             self.trace("extract_invoice", {"document_id": rd.doc.id},
                        f"« {rd.doc.original_name} » : {extract.summarize(values)} · {n} champs · {mode}",
                        "Extraction hybride : parseur déterministe puis contrôle par l'IA, citations vérifiées")
+
+    def _ocr(self, rd, ocr_read: dict[int, str]) -> str | None:
+        """Local OCR of a photo (or scanned PDF page); None = not usable, the cabinet types the values."""
+        from app.agent import ocr
+        t0 = time.monotonic()
+        text, stats = ocr.read_text(rd.image)
+        if text:
+            ocr_read[rd.doc.id] = (f"{time.monotonic() - t0:.1f} s, {stats['kept']} zones"
+                                   + (f", {stats['dropped']} incertaine(s) écartée(s)" if stats["dropped"] else ""))
+        return text
 
     # ---- facts for the model -----------------------------------------------------------------------
     def bank_lines(self, in_scope: bool | None = None) -> list[BankLine]:

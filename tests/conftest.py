@@ -12,6 +12,7 @@ os.environ["MIZAN_DATA_DIR"] = _tmp
 os.environ["MIZAN_SECRET_KEY"] = "test-secret-key-not-for-production"
 os.environ["ANTHROPIC_API_KEY"] = ""  # tests never call a real model
 os.environ["MIZAN_LLM_BASE_URL"] = "http://127.0.0.1:9/v1"  # unreachable on purpose
+os.environ["MIZAN_LOCAL_OCR"] = "0"  # older tests cover the manual photo path; tests/agent/test_agent_ocr.py turns it on
 
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import delete  # noqa: E402
