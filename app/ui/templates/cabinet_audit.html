@@ -2,8 +2,14 @@
 {% block title %}{{ t('audit', lang) }}{% endblock %}
 {% block crumbs %}<li><a href="/cabinet">{{ t('queue', lang) }}</a></li><li><a href="/cabinet/cases/{{ case.id }}">{{ t('case_no', lang, id=case.id) }}</a></li><li aria-current="page">{{ t('audit', lang) }}</li>{% endblock %}
 {% block content %}
-<section class="card">
-  <h1 class="card-title">{{ t('audit', lang) }} — {{ t('case_no', lang, id=case.id) }}</h1>
+<header class="page-head">
+  <div class="page-id">
+    <p class="eyebrow">{{ t('case_no', lang, id=case.id) }}</p>
+    <h1 class="page-title">{{ t('audit', lang) }}</h1>
+  </div>
+  <div class="page-actions"><a class="btn btn-ghost" href="/cabinet/cases/{{ case.id }}">{{ t('back_case', lang) }}</a></div>
+</header>
+<section class="sheet">
   {% if chain.ok %}<p class="flash ok">{{ t('audit_ok', lang, n=chain.count) }} · <span class="mono">{{ chain.last_hash[:16] }}</span></p>
   {% else %}<p class="flash error">{{ t('audit_broken', lang, seq=chain.broken_at_seq) }} : {{ chain.reason }}</p>{% endif %}
   <div class="table-wrap">

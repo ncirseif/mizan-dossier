@@ -4,11 +4,16 @@
 {% block crumbs %}<li><a href="/client">{{ t('my_files', lang) }}</a></li><li aria-current="page">{{ t('case_no', lang, id=view.case.id) }}</li>{% endblock %}
 {% block content %}
 {% set st = view.case.client_status %}
-<div class="grid-2">
-  <div class="stack">
-    <section class="card" aria-labelledby="t-case">
-      <h1 id="t-case" class="card-title">{{ t('case_no', lang, id=view.case.id) }} · <span class="num">{{ view.case.period or '—' }}</span></h1>
-      <h2 class="small muted">{{ t('progress', lang) }}</h2>
+<header class="page-head">
+  <div class="page-id">
+    <p class="eyebrow">{{ t('space_client', lang) }}</p>
+    <h1 id="t-case" class="page-title">{{ t('case_no', lang, id=view.case.id) }} · <span class="num">{{ view.case.period or '—' }}</span></h1>
+    <p class="page-sub muted">{{ t('your_request', lang) }} : « <span dir="auto">{{ view.request_text }}</span> »</p>
+  </div>
+  <div class="page-actions"><a class="btn btn-primary" href="#t-add"><span class="ico ico-upload" aria-hidden="true"></span> {{ t('add_files', lang) }}</a></div>
+</header>
+<section class="progress-band" aria-labelledby="t-progress">
+      <h2 id="t-progress" class="small muted">{{ t('progress', lang) }}</h2>
       <ol class="stepper">
         {% for s in steps %}
         <li class="{{ 'done' if loop.index0 < step_index or st == 'done' else ('now' if loop.index0 == step_index else '') }}"
@@ -25,8 +30,9 @@
         <p class="status-text"><span class="badge b-{{ st }}">{{ t('st_' ~ st, lang) }}</span> {{ t('cs_' ~ st, lang) }}</p>
         {% endif %}
       {% endif %}
-      <p class="muted small">{{ t('your_request', lang) }} : « <span dir="auto">{{ view.request_text }}</span> »</p>
     </section>
+<div class="client-grid client-case-grid">
+  <div class="stack">
     <section class="card" aria-labelledby="t-inbox">
       <h2 id="t-inbox"><span class="ico ico-mail" aria-hidden="true"></span> {{ t('inbox', lang) }}</h2>
       {% for m in view.messages|reverse %}

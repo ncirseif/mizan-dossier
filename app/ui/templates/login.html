@@ -1,6 +1,12 @@
 {% extends "base.html" %}
 {% block title %}{{ t('login', lang) }}{% endblock %}
 {% block content %}
+<div class="login-split">
+<section class="login-brand" aria-hidden="true">
+  <span class="brand-mark brand-xl"><span class="ico ico-scale"></span></span>
+  <p class="login-word">Mizan <small>ميزان</small></p>
+  <p class="login-claim">{{ t('app_tagline', lang) }}</p>
+</section>
 <div class="card login-card">
   <h1 class="card-title">{{ t('login', lang) }}</h1>
   <p class="muted">{{ t('app_tagline', lang) }}</p>
@@ -17,5 +23,6 @@
     <div class="actions"><button class="btn btn-primary" type="submit">{{ t('login', lang) }}</button></div>
   </form>
   <p class="small muted">{{ t('demo_note', lang) }}</p>
+</div>
 </div>
 {% endblock %}

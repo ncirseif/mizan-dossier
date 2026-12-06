@@ -2,21 +2,28 @@
 {% block title %}{{ t('queue', lang) }}{% endblock %}
 {% block autorefresh %}{{ '1' if cases|selectattr('status','equalto','analyzing')|list else '0' }}{% endblock %}
 {% block content %}
-<section class="how" aria-labelledby="t-how">
-  <h2 id="t-how" class="how-title">{{ t('how_title', lang) }}</h2>
+
+<header class="page-head">
+  <div class="page-id">
+    <p class="eyebrow">{{ t('space_cabinet', lang) }}</p>
+    <h1 id="t-queue" class="page-title">{{ t('queue', lang) }}</h1>
+    <p class="page-sub muted">{{ t('n_cases', lang, n=cases|length) }}</p>
+  </div>
+</header>
+<details class="how how-fold">
+  <summary class="how-title"><span class="ico ico-info" aria-hidden="true"></span> {{ t('how_title', lang) }}</summary>
   <ol class="how-steps">
     <li><span class="how-n" aria-hidden="true">1</span><span class="ico ico-file" aria-hidden="true"></span><p>{{ t('how_k1', lang) }}</p></li>
     <li><span class="how-n" aria-hidden="true">2</span><span class="ico ico-compare" aria-hidden="true"></span><p>{{ t('how_k2', lang) }}</p></li>
     <li><span class="how-n" aria-hidden="true">3</span><span class="ico ico-hand" aria-hidden="true"></span><p>{{ t('how_k3', lang) }}</p></li>
   </ol>
-</section>
-<section class="card" aria-labelledby="t-queue">
-  <h1 id="t-queue" class="card-title">{{ t('queue', lang) }}</h1>
+</details>
+<section class="sheet" aria-labelledby="t-queue">
   {% if cases|selectattr('status','equalto','analyzing')|list %}
     <div class="state state-info" role="status"><span class="spinner" aria-hidden="true"></span><div>{{ t('auto_refresh', lang) }}</div></div>
   {% endif %}
   <div class="table-wrap">
-  <table>
+  <table class="queue-table">
     <thead><tr><th scope="col">{{ t('priority', lang) }}</th><th scope="col">{{ t('client', lang) }}</th><th scope="col">{{ t('period', lang) }}</th>
       <th scope="col">{{ t('status', lang) }}</th><th scope="col" class="amount">{{ t('justified_short', lang) }}</th><th scope="col">{{ t('reason', lang) }}</th><th scope="col"></th></tr></thead>
     <tbody>

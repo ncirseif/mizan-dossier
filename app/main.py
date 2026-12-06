@@ -100,10 +100,14 @@ async def friendly_errors(request: Request, exc: StarletteHTTPException):
     title = titles.get(exc.status_code, "Erreur")
     detail = escape(str(exc.detail)) if exc.detail and str(exc.detail) != title else ""
     body = f"""<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>{title} · Mizan</title>
-<link rel="stylesheet" href="/static/mizan.css"></head><body><main class="container">
-<section class="card"><h1>{exc.status_code} · {title}</h1><p>{detail}</p>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/mizan.css"><link rel="stylesheet" href="/static/premium.css">
+<link rel="stylesheet" href="/static/app.css"></head><body class="guest">
+<header class="guestbar"><a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><span class="ico ico-scale"></span></span>
+<span class="brand-name">Mizan</span><small>ميزان</small></a></header>
+<main class="guest-main"><section class="card error-card"><p class="error-code num">{exc.status_code}</p><h1>{exc.status_code} · {title}</h1><p>{detail}</p>
 <p>Ce compte n'a pas accès à cette page. Rien n'a été modifié.</p>
-<p><a class="btn" href="/">Retour à l'accueil</a> <a class="btn btn-ghost" href="/login">Changer de compte</a></p>
+<p class="actions"><a class="btn btn-primary" href="/">Retour à l'accueil</a> <a class="btn btn-ghost" href="/login">Changer de compte</a></p>
 </section></main></body></html>"""
     return HTMLResponse(body, status_code=exc.status_code, headers=getattr(exc, "headers", None))
 

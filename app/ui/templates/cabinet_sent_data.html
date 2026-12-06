@@ -1,8 +1,13 @@
 {% extends "base.html" %}
 {% block title %}{{ t('sent_data', lang) }}{% endblock %}
 {% block content %}
-<section class="card">
-  <h1 class="card-title">{{ t('sent_data', lang) }}</h1>
+<header class="page-head">
+  <div class="page-id">
+    <p class="eyebrow">{{ t('space_cabinet', lang) }}</p>
+    <h1 class="page-title">{{ t('sent_data', lang) }}</h1>
+  </div>
+</header>
+<section class="sheet">
   <p>{{ t('sd_provider', lang) }} : <strong>{{ provider }}</strong> · <span class="mono" dir="ltr">{{ endpoint }}</span> ·
     {{ t('sd_model', lang) }} <span class="mono">{{ model }}</span>
     {% if provider == 'ollama' %}· <strong>{{ t('sd_local', lang) }}</strong>

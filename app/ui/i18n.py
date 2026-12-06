@@ -36,6 +36,15 @@ _T: dict[str, tuple[str, str, str]] = {
     "breadcrumb": ("Fil d'Ariane", "Breadcrumb", "مسار التنقل"),
     "account": ("Compte", "Account", "الحساب"),
     "projector_short": ("Texte agrandi", "Larger text", "نص أكبر"),
+    "nav_security": ("Sécurité", "Security", "الأمان"),
+    "in_case": ("Dans ce dossier", "In this file", "في هذا الملف"),
+    "nav_reconcile": ("Rapprochement", "Reconciliation", "المطابقة"),
+    "nav_decision": ("Décision", "Decision", "القرار"),
+    "go_proposal": ("Proposition à valider", "Proposal to review", "اقتراح للمراجعة"),
+    "space_cabinet": ("Espace cabinet", "Firm workspace", "فضاء المكتب"),
+    "space_client": ("Espace client", "Client space", "فضاء الحريف"),
+    "n_cases": ("{n} dossier(s)", "{n} file(s)", "{n} ملف"),
+    "how_show": ("Comment ça marche", "How it works", "كيف يعمل"),
     "dash": ("—", "—", "—"),
 
     # ---- Statuses (internal + the 4 client states)

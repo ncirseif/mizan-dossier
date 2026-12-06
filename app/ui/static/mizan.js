@@ -26,13 +26,13 @@ document.addEventListener("DOMContentLoaded", () => {
   const toggle = document.getElementById("nav-toggle");
   const menu = document.getElementById("site-menu");
   if (toggle && menu) {
-    const mq = window.matchMedia("(max-width: 860px)");
+    const mq = window.matchMedia("(max-width: 1023px)");
     const text = toggle.querySelector(".nav-toggle-text");
     const setOpen = (open, restoreFocus) => {
       toggle.setAttribute("aria-expanded", open ? "true" : "false");
       document.documentElement.classList.toggle("menu-open", open);
       if (text) text.textContent = open ? toggle.dataset.labelClose : toggle.dataset.labelOpen;
-      if (open) { const first = menu.querySelector("a, button"); if (first) first.focus(); }
+      if (open) { const first = Array.from(menu.querySelectorAll("a, button")).find((el) => el.getClientRects().length); if (first) first.focus(); }
       else if (restoreFocus) toggle.focus();
     };
     toggle.hidden = false;
@@ -47,6 +47,8 @@ document.addEventListener("DOMContentLoaded", () => {
     menu.addEventListener("focusout", (e) => {
       if (mq.matches && toggle.getAttribute("aria-expanded") === "true" && e.relatedTarget && !menu.contains(e.relatedTarget) && e.relatedTarget !== toggle) setOpen(false, false);
     });
+    // An in-page link (#proposal, #proof…) does not load a new page: close the drawer so the target is visible
+    menu.querySelectorAll('a[href^="#"]').forEach((a) => a.addEventListener("click", () => { if (mq.matches) setOpen(false, false); }));
     const onChange = () => { if (!mq.matches) setOpen(false, false); };
     if (mq.addEventListener) mq.addEventListener("change", onChange); else mq.addListener(onChange);
   }
