@@ -82,7 +82,8 @@ class StaleRevision(Exception):
 S = CaseStatus
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     S.RECEIVED: {S.ANALYZING, S.MANUAL_REVIEW},
-    S.ANALYZING: {S.WAITING_VALIDATION, S.MANUAL_REVIEW, S.RECEIVED},
+    S.ANALYZING: {S.WAITING_VALIDATION, S.MANUAL_REVIEW, S.RECEIVED,
+                  S.WAITING_DOCUMENTS},   # A v2.5: « collecte du mois », nothing to approve, statement awaited
     S.WAITING_VALIDATION: {S.WAITING_DOCUMENTS, S.DONE, S.MANUAL_REVIEW, S.RECEIVED, S.ANALYZING},
     S.WAITING_DOCUMENTS: {S.RECEIVED, S.ANALYZING, S.WAITING_VALIDATION, S.MANUAL_REVIEW, S.DONE},
     S.MANUAL_REVIEW: {S.ANALYZING, S.RECEIVED, S.WAITING_VALIDATION, S.WAITING_DOCUMENTS, S.DONE},
@@ -232,7 +233,8 @@ def relaunch_analysis(db: Session, user: User | None, case: Case, background) ->
 
 
 CABINET_PREFIX = "À vérifier par le cabinet"   # how the agent says « nothing to ask the client » (C, v1.8, ok=False)
-CABINET_PREFIXES = (CABINET_PREFIX, "En attente de la décision du cabinet")   # C 00:09: same meaning, ok=True
+CABINET_PREFIXES = (CABINET_PREFIX, "En attente de la décision du cabinet")
+COLLECTING_PREFIX = "Collecte du mois en cours"   # A (v2.5): month in progress, statement asked at month end   # C 00:09: same meaning, ok=True
 
 
 def cabinet_waiting_reason(db: Session, case: Case, outcome: AnalysisOutcome | None = None) -> str | None:
@@ -253,6 +255,25 @@ def cabinet_waiting_reason(db: Session, case: Case, outcome: AnalysisOutcome | N
     if not parts and agent_says:
         parts.append(outcome.error)
     return " · ".join(parts)[:300] or None
+
+
+def close_finished_collections(db: Session) -> list[tuple[int, int]]:
+    """A (v2.5): month over and still « collecte du mois »: analyse again, the agent then prepares the reminder
+    asking for the bank statement (approved by the accountant like any message). Returns (case_id, revision)
+    to run with run_analysis_job. Called at start-up and every 10 minutes (app.main)."""
+    from datetime import date
+    out = []
+    today = date.today()
+    cases = db.execute(select(Case).where(Case.status == CaseStatus.WAITING_DOCUMENTS,
+                                          Case.status_reason.like(COLLECTING_PREFIX + "%"))).scalars().all()
+    for case in cases:
+        try:
+            y, m = (int(x) for x in (case.period or "").split("-")[:2])
+        except ValueError:
+            continue
+        if today >= date(y + (m == 12), 1 if m == 12 else m + 1, 1):
+            out.append((case.id, mark_analyzing(db, None, case)))
+    return out
 
 
 def run_analysis_job(case_id: int, revision: int) -> None:
@@ -287,11 +308,14 @@ def run_analysis_job(case_id: int, revision: int) -> None:
             set_status(db, case, CaseStatus.ANALYZING, "agent")
         cabinet = None if pending else cabinet_waiting_reason(db, case, outcome)
         model_failed = not outcome.ok and not (outcome.error or "").startswith(CABINET_PREFIXES)
+        collecting = outcome.ok and (outcome.error or "").startswith(COLLECTING_PREFIX)
         if pending:
             # A draft from an earlier run of the SAME revision stays valid. If this run could not use the model,
             # say so (UI: « IA indisponible » banner, never « le modèle a répondu ») — integration A, recette 01:50.
             set_status(db, case, CaseStatus.WAITING_VALIDATION, "agent",
                        (outcome.error or "Modèle indisponible")[:300] if model_failed else None)
+        elif collecting:
+            set_status(db, case, CaseStatus.WAITING_DOCUMENTS, "agent", outcome.error[:300])
         elif cabinet:
             # nothing to ask the client, only the cabinet can move on (version to confirm, photo to type in):
             # « en attente de la décision du cabinet » = waiting for the accountant's validation, never manual_review

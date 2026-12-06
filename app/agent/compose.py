@@ -14,7 +14,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.models import BankLine, Case, CheckResult, Document, DocStatus, Link, LinkStatus
+from app.core.models import BankLine, Case, CheckResult, Document, DocStatus, Event, Link, LinkStatus
 from app.core.money import AmountFormatError, format_tnd, parse_tnd
 from app.dossiers import checks
 
@@ -57,6 +57,8 @@ class Facts:
     known_dates: set[str]
     wrong_period: list[dict] = field(default_factory=list)   # informative: invoice outside the period (not counted)
     intro_limit: int | None = None   # the accountant asked for a shorter text: max intro length (code-enforced)
+    collecting: bool = False         # month not over, no statement yet: invoices are gathered, nobody is asked
+    collect_until: str = ""          # dd/mm/yyyy: from then on the statement is asked (reminder, cabinet approval)
 
     @property
     def has_problems(self) -> bool:
@@ -93,6 +95,32 @@ class Facts:
 
 
 CABINET_ONLY = {"pending_photo", "pending_version"}
+
+# The cabinet asked for the bank statement before the end of the month (audit event, button on the case page)
+STATEMENT_ASKED = "case.statement_requested"
+
+
+def _today() -> date:
+    return date.today()
+
+
+def month_end(period: str | None) -> date | None:
+    """'2026-11' -> 01/12/2026 (first day after the period)."""
+    try:
+        y, m = (int(x) for x in (period or "").split("-")[:2])
+        return date(y + (m == 12), 1 if m == 12 else m + 1, 1)
+    except ValueError:
+        return None
+
+
+def collection_open(db: Session, case: Case, period: str | None) -> date | None:
+    """Month not over and the cabinet did not ask for the statement early -> the day the statement will be asked.
+    None -> the statement is due now (month over, period unknown, or the cabinet asked)."""
+    end = month_end(period)
+    if end is None or _today() >= end:
+        return None
+    asked = db.execute(select(Event.id).where(Event.case_id == case.id, Event.action == STATEMENT_ASKED).limit(1)).first()
+    return None if asked else end
 
 
 def pending_versions(db: Session, case: Case) -> list[dict]:

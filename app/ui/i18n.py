@@ -482,6 +482,15 @@ _T: dict[str, tuple[str, str, str]] = {
     "jcalc_journal": ("Journal", "Journal", "الدفتر"),
     "jcalc_debit": ("Débit banque", "Bank debit", "الدفع البنكي"),
     "jcalc_payable": ("Net à payer (facture)", "Net payable (invoice)", "الصافي للدفع (الفاتورة)"),
+    "collect_title": ("Collecte du mois en cours : aucun message envoyé au client",
+                      "Month in progress: no message sent to the client",
+                      "تجميع وثائق الشهر جار: لم تُرسل أي رسالة للحريف"),
+    "collect_ask_now": ("Demander le relevé maintenant", "Ask for the statement now", "طلب كشف الحساب الآن"),
+    "client_collecting": ("Vos factures sont bien enregistrées. À la fin du mois, envoyez votre relevé bancaire : "
+                          "nous vérifierons alors chaque paiement.",
+                          "Your invoices are saved. At the end of the month, send your bank statement: we will then "
+                          "check every payment.",
+                          "تم تسجيل فواتيركم. في آخر الشهر أرسلوا كشف حسابكم البنكي وسنتثبت حينها من كل دفعة."),
     "doc_without_debit": ("Pièce consultée seule : aucun débit bancaire n'y est rapproché pour l'instant. "
                           "Les valeurs et calculs ci-dessous viennent de la pièce.",
                           "Document viewed on its own: no bank debit is matched to it yet. The values and calculations "

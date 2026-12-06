@@ -27,6 +27,7 @@ from app.core.models import Case
 
 
 WAITING_CABINET_PREFIX = "En attente de la décision du cabinet : "
+COLLECTING_PREFIX = "Collecte du mois en cours : "   # B: -> waiting_documents, no proposal
 
 
 def run_analysis(db: Session, case_id: int, revision: int) -> AnalysisOutcome:
@@ -71,6 +72,12 @@ def run_analysis(db: Session, case_id: int, revision: int) -> AnalysisOutcome:
         # (stable prefix WAITING_CABINET_PREFIX, for B's run_analysis_job and the queue). No fallback ran.
         status = f"{WAITING_CABINET_PREFIX}{run.waiting_cabinet} (aucune demande au client)"
         log_event(db, actor="agent", action="agent.waiting_cabinet", case_id=case_id,
+                  inputs={"revision": revision, "steps": run.step_no}, result=status[:200])
+        return AnalysisOutcome(case_id=case_id, revision=revision, ok=True, steps=run.step_no, intent=run.intent,
+                               period=run.period, llm_used=not run.rule_completed, error=status)
+    if run.collecting:
+        status = f"{COLLECTING_PREFIX}{run.collecting}"
+        log_event(db, actor="agent", action="agent.collecting", case_id=case_id,
                   inputs={"revision": revision, "steps": run.step_no}, result=status[:200])
         return AnalysisOutcome(case_id=case_id, revision=revision, ok=True, steps=run.step_no, intent=run.intent,
                                period=run.period, llm_used=not run.rule_completed, error=status)

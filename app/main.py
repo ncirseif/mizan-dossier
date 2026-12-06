@@ -4,6 +4,7 @@ Run:  python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -28,7 +29,30 @@ async def lifespan(_app: FastAPI):
             recover_interrupted_analyses(db)
     except ImportError:  # dossiers module missing during a partial merge
         pass
+    watch = asyncio.create_task(_month_end_watch())
     yield
+    watch.cancel()
+
+
+def _close_collections() -> None:
+    from app.core.db import SessionLocal
+    from app.dossiers.service import close_finished_collections, run_analysis_job
+    with SessionLocal() as db:
+        due = close_finished_collections(db)
+    for case_id, revision in due:
+        run_analysis_job(case_id, revision)
+
+
+async def _month_end_watch() -> None:
+    """Month over and no bank statement yet: the statement reminder is prepared (cabinet approval)."""
+    while True:
+        try:
+            await asyncio.to_thread(_close_collections)
+        except asyncio.CancelledError:
+            raise
+        except Exception:   # never take the app down for this
+            logging.getLogger(__name__).exception("month-end check failed")
+        await asyncio.sleep(600)
 
 
 app = FastAPI(title="Mizan Dossier", version="0.1.0", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)

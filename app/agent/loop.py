@@ -136,6 +136,7 @@ class AgentRun:
         self.rule_completed = False
         self.stop_reason = ""
         self.waiting_cabinet: str | None = None   # photo(s) waiting for the cabinet's entry: no client message
+        self.collecting: str | None = None        # month in progress, no statement yet: invoices kept, nobody asked
         self.rejected: dict | None = None         # the accountant's last refusal (reason guides the wording)
         self.intro_limit: int | None = None       # « trop long » -> max intro length, enforced by the code
 
@@ -496,6 +497,11 @@ class AgentRun:
     def facts(self) -> compose.Facts:
         f = compose.build_facts(self.db, self.case, self.review_candidates, journal=self.journal_issues())
         f.period = self.period or f.period  # the period decided by understand_request (F2)
+        if any(it.kind == "no_bank" for it in f.items):
+            end = compose.collection_open(self.db, self.case, f.period)
+            if end:   # month in progress: a missing statement is normal, it is asked at the end of the month
+                f.items = [it for it in f.items if it.kind != "no_bank"]
+                f.collecting, f.collect_until = True, end.strftime("%d/%m/%Y")
         f.intro_limit = self.intro_limit
         return f
 
@@ -787,6 +793,8 @@ class AgentRun:
         if kind != ProposalKind.CLARIFICATION and self.period_ambiguous:
             raise ToolError("période ambiguë : utilise propose_clarification")
         facts = self.facts()
+        if facts.collecting and kind != ProposalKind.CLARIFICATION:
+            raise ToolError(f"collecte du mois en cours : aucun message au client avant le {facts.collect_until}")
         if kind == ProposalKind.REMINDER and not facts.has_problems:
             raise ToolError("aucune alerte : utilise propose_summary")
         if kind == ProposalKind.SUMMARY and facts.has_problems:
@@ -880,7 +888,7 @@ class AgentRun:
         (_propose() still enforces the same rule if a model calls a tool it was not offered.)"""
         if self.period_ambiguous:
             allowed = {"propose_clarification"}
-        elif self.intent is None or self.unlinked():
+        elif self.intent is None or self.unlinked() or self.facts().collecting:
             allowed = set()
         else:
             allowed = {"propose_reminder" if self.facts().has_problems else "propose_summary"}
@@ -919,6 +927,9 @@ class AgentRun:
                     and self.facts().waiting_cabinet:
                 self.stop_reason = "seule la saisie du cabinet peut faire avancer le dossier"
                 return   # nothing to ask the client: complete_by_rules records « attente cabinet »
+            if self.intent is not None and not self.period_ambiguous and self.facts().collecting:
+                self.stop_reason = "collecte du mois en cours : le relevé sera demandé à la fin du mois"
+                return   # complete_by_rules records « collecte du mois »
             self.before_model_call()
             res = safe_chat(self.masker, system=SYSTEM, messages=messages, tools=self.offered_tools(),
                             case_id=self.case.id, max_tokens=380)  # caps a stray text reply (~70 ms/token)
@@ -974,6 +985,16 @@ class AgentRun:
                        + "; ".join(f"débit du {it.date} « {it.label} » {format_tnd(it.debit)} TND à vérifier"
                                    for it in facts.cabinet_items),
                        "Décision ou saisie du cabinet attendue : on ne demande rien au client")
+            return
+        if propose and not self.proposal_ids and not self.period_ambiguous and facts.collecting:
+            n = self.db.execute(select(func.count(Document.id)).where(
+                Document.case_id == self.case.id, Document.status == DocStatus.ACTIVE,
+                Document.family == "invoice")).scalar() or 0
+            self.collecting = (f"{n} facture(s) enregistrée(s) ; relevé bancaire attendu en fin de mois "
+                               f"(demandé à partir du {facts.collect_until} si absent)")
+            self.trace("collecte_du_mois", {"factures": n, "releve_demande_le": facts.collect_until},
+                       f"Aucun message au client : {self.collecting}",
+                       "Pendant le mois, les factures sont rassemblées sans déranger le client")
             return
         if propose and not self.proposal_ids:
             from app.dossiers.service import create_proposal

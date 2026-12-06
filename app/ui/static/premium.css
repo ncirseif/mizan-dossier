@@ -383,3 +383,5 @@ html.big .giant { font-size: 5.4rem; }
 .doclist a.doc-open:hover .doc-name, .doclist a.doc-open:focus-visible .doc-name { text-decoration: underline; }
 .doclist li:hover { background: var(--bg-2); border-radius: 8px; }
 .doclist li.current { background: var(--info-bg); border-radius: 8px; }
+.collect-box { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin: .6rem 0; }
+.collect-box form { margin: 0; }

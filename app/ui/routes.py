@@ -411,6 +411,24 @@ def cabinet_correct_journal(case_id: int, line_id: int, request: Request, backgr
     return RedirectResponse(f"/cabinet/cases/{case_id}?journal={line_id}#proof", status_code=303)
 
 
+@router.post("/cabinet/cases/{case_id}/request-statement", dependencies=[Depends(csrf_protect)])
+def cabinet_request_statement(case_id: int, request: Request, background: BackgroundTasks,
+                              user: User | None = Depends(current_user_optional), db: Session = Depends(get_db)):
+    """Month in progress, invoices gathered: the accountant asks for the bank statement now instead of waiting
+    for the end of the month. Audited; the analysis then prepares the reminder (to approve, as always)."""
+    user = need(user, Role.ACCOUNTANT)
+    case = load_case_for(user, case_id, db)
+    lang = _lang(request, user)
+    if case.status == "analyzing":
+        flash(request, "error", t("fl_wait_analysis", lang))
+    else:
+        from app.agent.compose import STATEMENT_ASKED
+        log_event(db, actor=actor_of(user), action=STATEMENT_ASKED, case_id=case.id, inputs={"period": case.period})
+        db.commit()
+        _restart_analysis(request, db, user, case, background)
+    return RedirectResponse(f"/cabinet/cases/{case_id}", status_code=303)
+
+
 @router.post("/cabinet/cases/{case_id}/documents/{doc_id}/confirm-version", dependencies=[Depends(csrf_protect)])
 def cabinet_confirm_version(case_id: int, doc_id: int, request: Request, background: BackgroundTasks,
                             reason: str = Form(""), user: User | None = Depends(current_user_optional),

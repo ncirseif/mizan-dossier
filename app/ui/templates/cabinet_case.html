@@ -107,6 +107,13 @@
       <div><strong>{{ t('stub_title', lang) }}</strong> — {{ t('stub_text', lang) }}</div></div>
   {% endif %}
 
+  {% if c.status == 'waiting_documents' and (c.status_reason or '').startswith('Collecte du mois en cours') %}
+  <div class="state state-info collect-box" role="status">
+    <div><strong>{{ t('collect_title', lang) }}</strong><br><span class="small">{{ c.status_reason.replace('Collecte du mois en cours : ', '') }}</span></div>
+    <form method="post" action="/cabinet/cases/{{ c.id }}/request-statement"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <button class="btn btn-primary" type="submit">{{ t('collect_ask_now', lang) }}</button></form>
+  </div>
+  {% endif %}
   <div class="actions">
     <form method="post" action="/cabinet/cases/{{ c.id }}/analyze"><input type="hidden" name="csrf_token" value="{{ csrf }}">
       <button class="btn btn-ghost" type="submit" {{ 'disabled' if c.status == 'analyzing' }}>↻ {{ t('analyze', lang) }}</button></form>

@@ -18,7 +18,11 @@
       {% if analyzing %}
         <div class="state state-info" role="status"><span class="spinner" aria-hidden="true"></span><div>{{ t('client_analyzing', lang) }}</div></div>
       {% else %}
+        {% if (view.case.status_reason or '').startswith('Collecte du mois en cours') %}
+        <p class="status-text"><span class="badge b-{{ st }}">{{ t('st_' ~ st, lang) }}</span> {{ t('client_collecting', lang) }}</p>
+        {% else %}
         <p class="status-text"><span class="badge b-{{ st }}">{{ t('st_' ~ st, lang) }}</span> {{ t('cs_' ~ st, lang) }}</p>
+        {% endif %}
       {% endif %}
       <p class="muted small">{{ t('your_request', lang) }} : « <span dir="auto">{{ view.request_text }}</span> »</p>
     </section>
