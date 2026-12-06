@@ -53,6 +53,22 @@ def keep_version(db, case, doc, reason="Rectificatif vérifié par le cabinet") 
     return service.confirm_version(db, expert, case, doc.id, reason)
 
 
+def approve_summary(db, case, body="Synthèse du dossier : 3 paiements justifiés."):
+    """The accountant approves a summary at the current revision (what unlocks the export, strict rule v1.9)."""
+    from sqlalchemy import select
+
+    from app.core.contracts import DecisionIn
+    from app.core.models import CaseStatus, ProposalKind, Role, User
+    expert = db.execute(select(User).where(User.role == Role.ACCOUNTANT).limit(1)).scalar_one()
+    if case.status in (CaseStatus.RECEIVED, CaseStatus.MANUAL_REVIEW):
+        service.set_status(db, case, CaseStatus.ANALYZING, "test")
+    if case.status == CaseStatus.ANALYZING:
+        service.set_status(db, case, CaseStatus.WAITING_VALIDATION, "agent")
+    p = service.create_proposal(db, case, ProposalKind.SUMMARY, "Synthèse", body, case.revision)
+    db.commit()
+    return service.decide(db, expert, case, p.id, DecisionIn(action="approve", seen_content_hash=p.content_hash))
+
+
 def invoice_fields(number, supplier, mf, day, ht, vat, ttc, stamp="1,000", payable=None, rate="19", **extra):
     out = dict(supplier_name=supplier, matricule_fiscal=mf, invoice_number=number, invoice_date=day,
                currency="TND", total_ht=ht, vat_rate=rate, vat_amount=vat, total_ttc=ttc, stamp_duty=stamp,

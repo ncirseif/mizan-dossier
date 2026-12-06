@@ -2,7 +2,84 @@
 
 All v0 requests (mizan.js approve bug, recover at startup, CONTRACT.md) are merged in mizan-v1 — thanks.
 
-## v1.8 → this zip (01:15)
+## v1.9 → this zip (01:45) — last delivery
+Saif's `CABINET_PREFIXES` fix in my `service.py` is kept as is.
+`tests/dossiers/`: **80 green**. Whole suite on my machine: **231 passed, 4 failed**. The 4 are Saif's and
+Soussia's tests that still encode the OLD export rules. Saif decided the new rules, so these tests must follow.
+The exact patch for each is below. I ran them all on copies with these patches: **88/88 green**. After the patches → **235 green**.
+
+### 1. Export — Saif's decisions, implemented
+- **Client export: YES, limited to their own case.** `GET /api/cases/{id}/exports/{e}` (and `?format=xlsx`):
+  - accountant → any export of the case (unchanged);
+  - client → **200 only** for an export of **their own** case, whose EXPORT proposal is **approved** and computed at
+    the **current revision**. Otherwise → **404**: another client's case (Leila), export not approved, or an
+    export left behind by a reopened case. `service.client_can_download(db, case, exp) -> bool`.
+  - each download is audited: `export.downloaded` (actor `user:<id>`, export_id, format, never the content).
+  - stay accountant-only: `/exports/{e}/verify`, preparing / approving an export, the audit.
+- **`export_allowed` STRICT:** an approved summary at the **current revision** is required.
+  No approved summary → 409 « Export bloqué : synthèse non approuvée (approuvez d'abord la synthèse du dossier) ».
+  Approved summary older than the case (new piece / correction) → 409 « Export bloqué : la synthèse approuvée porte sur
+  une version antérieure du dossier (révision X, dossier en révision Y) : approuvez la nouvelle synthèse ».
+- **CONTRACT line (Saif):**
+  `GET /api/cases/{id}/exports/{e}` | CSV (`?format=xlsx` Excel) · accountant: any export of the case · client: only an
+  APPROVED export of their own case at the current revision, else 404 · audited `export.downloaded`. ·
+  `export_allowed`: summary approved at the current revision required, else 409 « Export bloqué : … ».
+  Security page row « Exporter les données »: Client « ✓ son dossier, export approuvé » (instead of ✕).
+- Tests (`tests/dossiers/test_export.py`): `::test_client_downloads_only_an_approved_export_of_their_own_case`
+  (Sami 200 CSV + XLSX, 3 lines 2 026,000 · Leila 404 · export not approved 404 · verify 403 · audit with actor, no
+  content) · `::test_export_before_the_summary_is_approved_is_blocked_409` ·
+  `::test_export_after_a_new_piece_is_blocked_409` (409, and Sami's old export → 404) ·
+  `::test_download_csv_and_xlsx_accountant_and_own_client`.
+
+### 2. Patches for the 4 tests that encode the old rules (verified: 88/88 green with them)
+Helper available in my zip: `tests/dossiers/factory.py::approve_summary(db, case)`. It approves a summary at the current
+revision: WAITING_VALIDATION → summary approved → `done`.
+
+**Saif — `tests/core/test_security_more.py`**
+```python
+# test_client_cannot_reach_cabinet_pages_audit_or_exports, line 24
+    assert c.get(f"/api/cases/{cid}/exports/1").status_code == 404   # v1.9: no approved export of hers
+# test_export_needs_its_own_approval_and_client_cannot_download (maybe rename ..._client_gets_only_her_own)
+    case = db.get(Case, cid)
+    from tests.dossiers.factory import approve_summary
+    approve_summary(db, case)                         # v1.9 strict: export only after an approved summary
+    p = service.create_proposal(db, case, ProposalKind.EXPORT, ...)        # unchanged
+    ...
+    assert sami.get(f"/api/cases/{cid}/exports/{exp_id}").status_code == 200   # v1.9: approved, her own case
+    leila = make_client()
+    login(leila, "leila")
+    assert leila.get(f"/api/cases/{cid}/exports/{exp_id}").status_code == 404
+```
+**Soussia — `tests/ui/test_pages.py`** `test_approved_export_offers_csv_and_excel` and
+`test_verify_export_reads_back_the_file`: right after `case = build_demo_case(db, seeded["users"]["sami"])` add
+```python
+    from tests.dossiers.factory import approve_summary
+    approve_summary(db, case)                         # v1.9: export only after an approved summary
+```
+(The rest is unchanged. The export proposal stays the first `/proposals/<id>` link of the page.)
+**UI suggestion (Soussia):** client page → « Télécharger l'export (CSV / Excel) » link when the case has an approved
+export at the current revision. Cabinet → disable « Préparer l'export » and show the reason from
+`service.export_allowed(db, case)`.
+
+### 3. README « recette » table — copy as is
+| Test du cahier | Test pytest qui le prouve | Résultat |
+|---|---|---|
+| Double clic / deux sessions qui approuvent en même temps → 1 seul effet | `tests/dossiers/test_workflow.py::test_two_parallel_approvals_give_exactly_one_message` · `tests/dossiers/test_flow.py::test_approve_twice_gives_one_message` | ✅ 1 message ; 2ᵉ clic → 409 |
+| Décision périmée (nouvelle pièce entre l'affichage et le clic) → 409 | `tests/dossiers/test_flow.py::test_new_document_makes_proposal_stale` | ✅ 409, 0 message, boîte client vide |
+| Refus sans effet | `tests/dossiers/test_flow.py::test_reject_has_no_effect` · `::test_reject_then_new_proposal_then_one_message` | ✅ boîte client vide ; analyse relancée → nouvelle proposition ; approuvée ×2 → 1 message |
+| Doublon photo / PDF sans impact | `tests/dossiers/test_checks.py::test_photo_then_pdf_is_a_duplicate_counted_once` · `::test_acceptance_totals_2026_tnd` · `tests/dossiers/test_versions.py::test_strict_duplicate_stays_automatic` | ✅ photo = doublon automatique, total 2 026,000 avec la photo présente |
+| Rectificatif soumis à décision | `tests/dossiers/test_versions.py::test_rectificative_is_to_verify_then_confirmed_3_of_3_journal_still_open` · `::test_confirm_version_guards` · `::test_only_a_version_to_confirm_waits_for_the_cabinet_not_manual_review` | ✅ 2/3 + 1 « à vérifier » → l'expert confirme (motif) → 3/3, ancienne version conservée ; client 403, autre dossier 404, 2ᵉ confirmation 409 |
+| Journal corrigé → 3 lignes, 2 026,000 | `tests/dossiers/test_journal.py::test_journal_v2_replaces_v1_and_closes_the_gap` · `::test_api_correction_relaunches_analysis_3_of_3_and_closes_the_gap` · `tests/dossiers/test_parcours.py::test_parcours_10_end_to_end` | ✅ 3 lignes de journal OK, 0 écart, 3/3, total 2 026,000 ; l'original reste visible |
+| Export réimporté | `tests/dossiers/test_export.py::test_csv_is_reimportable_utf8_with_3_lines_and_totals` · `::test_download_csv_and_xlsx_accountant_and_own_client` · `::test_verify_export_rereads_the_generated_csv_3_lines_2026` · `::test_verify_export_detects_a_tampered_file` | ✅ CSV relu : 3 lignes, 2 026,000 ; XLSX identique ; fichier modifié détecté |
+| Export seulement après la synthèse approuvée | `tests/dossiers/test_export.py::test_export_before_the_summary_is_approved_is_blocked_409` · `::test_export_after_a_new_piece_is_blocked_409` · `tests/dossiers/test_recette.py::test_new_piece_after_approved_summary_reopens_case_and_blocks_export` | ✅ 409 « Export bloqué » avant synthèse et après une nouvelle pièce |
+| Isolation des clients | `tests/dossiers/test_workflow.py::test_two_clients_cases_are_independent` · `tests/dossiers/test_export.py::test_client_downloads_only_an_approved_export_of_their_own_case` · `tests/dossiers/test_versions.py::test_confirm_version_guards` | ✅ Leila → 404 sur le dossier et l'export de Sami ; Sami ne télécharge que son export approuvé |
+| Redémarrage | `tests/dossiers/test_recette.py::test_f8_restart_same_sqlite_file_gives_identical_case` · `tests/dossiers/test_workflow.py::test_full_lifecycle_and_restart` · `tests/dossiers/test_parcours.py::test_parcours_10_end_to_end` | ✅ nouvelle connexion sur le même fichier SQLite : statuts, décisions, preuves, totaux identiques |
+| Parcours §10 complet | `tests/dossiers/test_parcours.py::test_parcours_10_end_to_end` | ✅ refus → ×2 → photo → 2/3 → PDF → rectificatif confirmé → 3/3 + journal → journal v2 → 2 026,000 → export vérifié → redémarrage |
+| Journal d'audit sans texte sensible | `tests/dossiers/test_recette.py::test_audit_events_have_actor_time_inputs_and_no_raw_text` | ✅ acteur + heure + entrées structurées, jamais le texte des pièces ni du message |
+
+Command: `python -m pytest -q` (whole suite green after the patches in §2).
+
+## v1.8 (01:15)
 All of `tests/dossiers/` is green (77 tests). Nothing changed outside my folders. The 9 red tests in v1.8 belong to
 Bilel (7) and Soussia (2). My changes don't touch them.
 

@@ -5,14 +5,16 @@ import csv
 import io
 import zipfile
 
+import pytest
+
 from app.core.config import settings
 from app.core.contracts import DecisionIn
 from app.core.models import ProposalKind
 from app.core.money import parse_tnd
 from app.dossiers import checks, export, service
 from tests.conftest import login
-from tests.dossiers.factory import (A101, A102, A103_R, A103_V1, BANK, add_bank, add_invoice, keep_version,
-                                    new_case)
+from tests.dossiers.factory import (A101, A102, A103_R, A103_V1, BANK, add_bank, add_invoice, approve_summary,
+                                    keep_version, new_case)
 
 
 def _approved_export(db, seeded, a101_overrides=None):
@@ -29,6 +31,7 @@ def _approved_export(db, seeded, a101_overrides=None):
     checks.resolve_versions(db, case)
     for line, doc in zip(lines[:3], (a101, a102, a103r)):
         checks.check_link(db, case, line.id, doc.id)
+    approve_summary(db, case)                          # strict rule (v1.9): the summary first, then the export
     p = service.create_proposal(db, case, ProposalKind.EXPORT, "Export", "Export comptable", case.revision)
     db.commit()
     out = service.decide(db, expert, case, p.id, DecisionIn(action="approve", seen_content_hash=p.content_hash))
@@ -85,7 +88,7 @@ def test_xlsx_has_rows_and_exact_total(db, seeded):
     assert str(total) in {"2026", "2026.000", "2026.0"}
 
 
-def test_download_accountant_only_csv_and_xlsx(db, seeded, make_client):
+def test_download_csv_and_xlsx_accountant_and_own_client(db, seeded, make_client):
     case, exp = _approved_export(db, seeded)
     expert, sami = make_client(), make_client()
     login(expert, "expert")
@@ -99,7 +102,8 @@ def test_download_accountant_only_csv_and_xlsx(db, seeded, make_client):
     r = expert.get(url + "?format=xlsx")
     assert r.status_code == 200 and r.content[:2] == b"PK"
     assert expert.get(url + "?format=exe").status_code == 400
-    assert sami.get(url).status_code in (403, 404)
+    r = sami.get(url)                                                   # v1.9: the client, approved export, own case
+    assert r.status_code == 200 and r.content.startswith(b"\xef\xbb\xbf")
 
 
 def test_no_export_before_approval_nor_after_rejection(db, seeded, make_client):
@@ -113,6 +117,7 @@ def test_no_export_before_approval_nor_after_rejection(db, seeded, make_client):
     checks.classify_scope(db, case)
     for line, doc in zip(lines[:3], docs):
         checks.check_link(db, case, line.id, doc.id)
+    approve_summary(db, case)
     p = service.create_proposal(db, case, ProposalKind.EXPORT, "Export", "Export comptable", case.revision)
     db.commit()
     assert db.query(Export).count() == 0                               # proposed: nothing written
@@ -180,3 +185,97 @@ def test_verify_export_route_accountant_only(db, seeded, make_client):
     assert sami.get(url).status_code in (403, 404)
     assert expert.get(f"/api/cases/{case.id}/exports/999999/verify").status_code == 404
     assert db.query(Event).filter(Event.action == "export.verified").count() == 1
+
+
+# ---- v1.9 (Saif): client download of an approved export · strict export_allowed --------------------------------
+def _case_ready_for_export(db, seeded):
+    sami = seeded["users"]["sami"]
+    case = new_case(db, sami)
+    lines = add_bank(db, case, sami, BANK)
+    docs = [add_invoice(db, case, sami, **A101), add_invoice(db, case, sami, **A102),
+            add_invoice(db, case, sami, **A103_R)]
+    checks.classify_scope(db, case)
+    for line, doc in zip(lines[:3], docs):
+        checks.check_link(db, case, line.id, doc.id)
+    db.commit()
+    return case
+
+
+def _propose_export(db, case):
+    p = service.create_proposal(db, case, ProposalKind.EXPORT, "Export", "Export comptable", case.revision)
+    db.commit()
+    return p
+
+
+def test_export_before_the_summary_is_approved_is_blocked_409(db, seeded):
+    from fastapi import HTTPException
+
+    from app.core.models import Export
+    expert = seeded["users"]["expert"]
+    case = _case_ready_for_export(db, seeded)
+    allowed, why = service.export_allowed(db, case)
+    assert allowed is False and "synthèse non approuvée" in why
+    p = _propose_export(db, case)
+    with pytest.raises(HTTPException) as e:
+        service.decide(db, expert, case, p.id, DecisionIn(action="approve", seen_content_hash=p.content_hash))
+    assert e.value.status_code == 409 and e.value.detail.startswith("Export bloqué : synthèse non approuvée")
+    assert db.query(Export).count() == 0
+    approve_summary(db, case)
+    assert service.export_allowed(db, case) == (True, None)
+    out = service.decide(db, expert, case, p.id, DecisionIn(action="approve", seen_content_hash=p.content_hash))
+    assert out.export_id is not None                                   # the same proposal now goes through
+
+
+def test_export_after_a_new_piece_is_blocked_409(db, seeded, make_client):
+    from tests.core.test_security import PDF
+    case, exp = _approved_export(db, seeded)
+    sami = make_client()
+    login(sami, "sami")
+    url = f"/api/cases/{case.id}/exports/{exp.id}"
+    assert sami.get(url).status_code == 200
+    service.add_document(db, seeded["users"]["sami"], case, "tardive.pdf", PDF)       # reopens the case
+    allowed, why = service.export_allowed(db, case)
+    assert allowed is False and "Export bloqué" in why
+    acc = make_client()
+    tok = login(acc, "expert")
+    p = _propose_export(db, case)
+    r = acc.post(f"/api/cases/{case.id}/proposals/{p.id}/decision",
+                 json={"action": "approve", "seen_content_hash": p.content_hash}, headers={"X-CSRF-Token": tok})
+    assert r.status_code == 409 and r.json()["detail"].startswith("Export bloqué")
+    assert sami.get(url).status_code == 404                           # the old export no longer matches the case
+    assert acc.get(url).status_code == 200                            # the cabinet keeps its history
+
+
+def test_client_downloads_only_an_approved_export_of_their_own_case(db, seeded, make_client):
+    from sqlalchemy import select
+
+    from app.core.models import Event, Export
+    case, exp = _approved_export(db, seeded)
+    sami, leila = make_client(), make_client()
+    login(sami, "sami")
+    login(leila, "leila")
+    url = f"/api/cases/{case.id}/exports/{exp.id}"
+    r = sami.get(url)                                                   # approved, own case -> 200
+    assert r.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(r.content.decode("utf-8-sig"), newline=""), delimiter=";"))
+    assert len(rows) == 3 and sum(parse_tnd(x["net_a_payer"]) for x in rows) == 2_026_000
+    assert sami.get(url + "?format=xlsx").status_code == 200
+    assert leila.get(url).status_code == 404                            # another client's case
+    assert leila.get(url + "?format=xlsx").status_code == 404
+    assert sami.get(f"/api/cases/{case.id}/exports/{exp.id + 999}").status_code == 404
+    assert sami.get(url + "/verify").status_code == 403                # verify stays the cabinet's
+
+    # an export whose proposal is not approved never reaches the client (defence in depth: such a row is not
+    # created by decide(); even if it existed it would be refused)
+    p = _propose_export(db, case)
+    fake = Export(case_id=case.id, proposal_id=p.id, filename="x.csv", stored_name=exp.stored_name)
+    db.add(fake)
+    db.commit()
+    assert sami.get(f"/api/cases/{case.id}/exports/{fake.id}").status_code == 404
+
+    ev = db.execute(select(Event).where(Event.case_id == case.id, Event.action == "export.downloaded")
+                    .order_by(Event.seq)).scalars().all()
+    client_ev = [e for e in ev if e.actor == f"user:{seeded['users']['sami'].id}"]
+    assert len(client_ev) == 2                                          # csv + xlsx, audited with the actor
+    for e in client_ev:
+        assert "net_a_payer" not in e.inputs_json and "2026" not in (e.result or "")   # never the content

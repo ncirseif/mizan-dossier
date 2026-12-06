@@ -334,16 +334,26 @@ def create_proposal(db: Session, case: Case, kind: str, subject: str, body: str,
 
 
 def export_allowed(db: Session, case: Case) -> tuple[bool, str | None]:
-    """An approved summary that no longer matches the case (a piece arrived after it) blocks the export until a
-    new summary is approved at the current revision. (No summary approved yet: the export keeps its own separate
-    approval, as before.) For the UI: disable « Préparer l'export » and show the reason."""
+    """STRICT (Saif, v1.9): an export needs a summary approved AT THE CURRENT revision. No approved summary ->
+    « Export bloqué : synthèse non approuvée »; an approved summary older than the case (a piece / correction came
+    after it) -> blocked until a new summary is approved. For the UI: disable « Préparer l'export » + show it."""
     revs = set(db.execute(select(Proposal.revision).where(
         Proposal.case_id == case.id, Proposal.kind == ProposalKind.SUMMARY,
         Proposal.status == ProposalStatus.APPROVED)).scalars())
-    if not revs or case.revision in revs:
+    if not revs:
+        return False, "Export bloqué : synthèse non approuvée (approuvez d'abord la synthèse du dossier)"
+    if case.revision in revs:
         return True, None
     return False, ("Export bloqué : la synthèse approuvée porte sur une version antérieure du dossier "
                    f"(révision {max(revs)}, dossier en révision {case.revision}) : approuvez la nouvelle synthèse")
+
+
+def client_can_download(db: Session, case: Case, exp) -> bool:
+    """A client may download an export of their own case only if it was approved by the accountant (EXPORT proposal
+    approved) and is still current: computed at the case's current revision (a reopened case -> no)."""
+    p = db.get(Proposal, exp.proposal_id)
+    return (p is not None and p.case_id == case.id and p.kind == ProposalKind.EXPORT
+            and p.status == ProposalStatus.APPROVED and p.revision == case.revision)
 
 
 def last_rejection(db: Session, case: Case) -> dict | None:
@@ -669,5 +679,5 @@ __all__ = [
     "run_analysis_job", "create_proposal", "decide", "list_cases", "build_case_view", "client_messages",
     "correct_field", "bump_revision", "content_hash", "set_status", "recover_interrupted_analyses",
     "ALLOWED_TRANSITIONS", "IllegalTransition", "relaunch_analysis", "confirm_version", "last_rejection",
-    "export_allowed",
+    "export_allowed", "client_can_download", "cabinet_waiting_reason",
 ]

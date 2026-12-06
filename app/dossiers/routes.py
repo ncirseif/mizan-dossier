@@ -146,14 +146,18 @@ def messages(case_id: int, user: User = Depends(current_user), db: Session = Dep
 
 
 @router.get("/cases/{case_id}/exports/{export_id}")
-def download_export(case_id: int, export_id: int, format: str = "csv", user: User = Depends(require_accountant),
+def download_export(case_id: int, export_id: int, format: str = "csv", user: User = Depends(current_user),
                     db: Session = Depends(get_db)):
-    """CSV by default; ?format=xlsx for the Excel twin of the same approved export."""
+    """CSV by default; ?format=xlsx for the Excel twin of the same approved export.
+    Accountant: any export of the case. Client (cahier §3 « export autorisé, limité à sa portée », Saif v1.9): only an
+    APPROVED export of THEIR OWN case that still matches it; anything else -> 404 (same answer as « absent »)."""
     from app.dossiers.export import xlsx_path
 
-    case = load_case_for(user, case_id, db)
+    case = load_case_for(user, case_id, db)       # another client's case -> 404
     exp = db.get(Export, export_id)
     if exp is None or exp.case_id != case.id:
+        raise HTTPException(status_code=404, detail="Export introuvable")
+    if user.role != Role.ACCOUNTANT and not service.client_can_download(db, case, exp):
         raise HTTPException(status_code=404, detail="Export introuvable")
     if format not in {"csv", "xlsx"}:
         raise HTTPException(status_code=400, detail="Format inconnu (csv ou xlsx)")
