@@ -1,4 +1,4 @@
-"""UI pages (owner: D): each page answers 200 to the right role, and redirect / 403 / 404 to the others.
+﻿"""UI pages (owner: D): each page answers 200 to the right role, and redirect / 403 / 404 to the others.
 The review screen shows the evidence the jury must see; the client never sees a draft."""
 from __future__ import annotations
 
@@ -243,17 +243,23 @@ def test_decision_during_analysis_says_wait_not_stale(clients, db, seeded, monke
     assert flash.group(1) == "error" and "attendez la fin" in flash.group(2)
 
 
-def test_approved_export_offers_csv_and_excel(clients, db, seeded):
-    case = build_demo_case(db, seeded["users"]["sami"])
-    expert = clients["expert"][0]
-    html = expert.get(f"/cabinet/cases/{case.id}").text
-    expert.post(f"/cabinet/cases/{case.id}/export", data={"csrf_token": _form_token(html)})
-    html = expert.get(f"/cabinet/cases/{case.id}").text
+def _approve_first_pending(expert, case_id):
+    html = expert.get(f"/cabinet/cases/{case_id}").text
     pid = re.findall(r'/proposals/(\d+)"', html)[0]
     form = html[html.index(f"/proposals/{pid}\""):]
     h = re.search(r'name="seen_content_hash" value="([0-9a-f]+)"', form).group(1)
-    r = expert.post(f"/cabinet/cases/{case.id}/proposals/{pid}",
-                    data={"csrf_token": _form_token(html), "seen_content_hash": h, "action": "approve"})
+    return expert.post(f"/cabinet/cases/{case_id}/proposals/{pid}",
+                       data={"csrf_token": _form_token(html), "seen_content_hash": h, "action": "approve"})
+
+
+def test_approved_export_offers_csv_and_excel(clients, db, seeded):
+    # summary approved first: true under B's strict export_allowed (v1.9) and under the older rule
+    case = build_demo_case(db, seeded["users"]["sami"], stage=2)
+    expert = clients["expert"][0]
+    _approve_first_pending(expert, case.id)
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    expert.post(f"/cabinet/cases/{case.id}/export", data={"csrf_token": _form_token(html)})
+    r = _approve_first_pending(expert, case.id)
     assert "Export comptable prêt" in r.text
     assert re.search(r'/exports/\d+">CSV</a>', r.text) and re.search(r'/exports/\d+\?format=xlsx">Excel</a>', r.text)
 
@@ -475,6 +481,8 @@ def test_photo_entry_form_shows_photo_and_nine_fields(clients, db, seeded):
     assert "Saisir les champs de la photo" in form and f"/documents/{photo.id}/preview" in form
     assert len(re.findall(r'<input id="pf\d+-', form)) == 9
     assert 'name="reason" required minlength="3"' in form
+    hero = html[:html.index('class="review-grid"')]   # reachable from the top, like a version to confirm
+    assert f'<a href="#photo-{photo.id}">Ouvrir le formulaire' in hero
 
 
 def test_photo_entry_rejects_badly_written_amount_and_writes_nothing(clients, db, seeded, monkeypatch):
@@ -702,6 +710,8 @@ def test_new_proposal_after_rejection_shows_reason_and_trace_step(clients, db, s
 def test_verify_export_reads_back_the_file(clients, db, seeded, monkeypatch):
     from app.dossiers import export as export_mod
     case = build_demo_case(db, seeded["users"]["sami"])
+    from tests.dossiers.factory import approve_summary
+    approve_summary(db, case)                         # v1.9: export only after an approved summary
     expert = clients["expert"][0]
     html = expert.get(f"/cabinet/cases/{case.id}").text
     expert.post(f"/cabinet/cases/{case.id}/export", data={"csrf_token": _form_token(html)})
@@ -888,3 +898,50 @@ def test_bilel_rejection_step_name():
     from app.ui.review import _highlight
     assert _highlight("refus_precedent", "L'expert a refusé : « trop long »") == "rejection"
     assert "motif de refus" in tool_label("refus_precedent", "fr")
+
+
+# ---- v1.9 -------------------------------------------------------------------------------------
+def test_photo_to_type_in_without_proposal_shows_reason_and_form(clients, db, seeded):
+    """B v1.9: waiting_validation WITHOUT proposal, reason « photo à saisir par le cabinet ». The review says so at
+    the top, links to the 9-field form (even when the photo has no field at all), never an empty proposal block."""
+    from app.core.models import Proposal
+    from tests.ui.demo_data import _upload
+    case = build_demo_case(db, seeded["users"]["sami"])
+    photo = _upload(db, seeded["users"]["sami"], case, "02-reponse/Photo_facture_Sahel.jpg")
+    db.query(Proposal).filter(Proposal.case_id == case.id).delete()
+    case.status, case.status_reason = "waiting_validation", "photo à saisir par le cabinet"
+    db.commit()
+    html = clients["expert"][0].get(f"/cabinet/cases/{case.id}").text
+    hero = html[:html.index('class="review-grid"')]
+    assert "En attente de la décision du cabinet" in hero and "photo à saisir par le cabinet" in hero
+    assert "Rien n&#39;est demandé au client" in hero and f'href="#photo-{photo.id}"' in hero
+    form = html[html.index(f'id="photo-{photo.id}"'):]
+    form = form[:form.index("</section>")]
+    assert len(re.findall(r'<input id="pf\d+-', form)) == 9 and "/photo-fields" in form
+    prop = html[html.index('id="proposal"'):]
+    prop = prop[:prop.index("</section>")]
+    assert "Aucune proposition en attente." not in prop and "rien n&#39;est demandé au client" in prop
+    assert 'name="seen_content_hash"' not in prop
+
+
+def test_client_export_link_only_when_b_allows_it(clients, db, seeded, monkeypatch):
+    from app.core.models import Export, Proposal
+    from app.dossiers import checks, export, service
+    case = build_demo_case(db, seeded["users"]["sami"])
+    pid = db.query(Proposal.id).filter(Proposal.case_id == case.id).scalar()
+    exp = Export(case_id=case.id, proposal_id=pid, filename="export_dossier.csv", stored_name="x.csv")
+    db.add(exp)
+    db.commit()
+    sami = clients["sami"][0]
+    for mod in (service, checks, export):
+        monkeypatch.delattr(mod, "client_exports", raising=False)
+    assert "/exports/" not in sami.get(f"/client/cases/{case.id}").text   # B not merged: no link
+    monkeypatch.setattr(service, "client_exports", lambda db_, user, case_: [], raising=False)
+    assert "/exports/" not in sami.get(f"/client/cases/{case.id}").text   # nothing approved: no link
+    seen = []
+    monkeypatch.setattr(service, "client_exports", lambda db_, user, case_: seen.append(user.role) or [exp],
+                        raising=False)
+    page = sami.get(f"/client/cases/{case.id}").text
+    assert seen == ["client"] and "Export comptable" in page and "export_dossier.csv" in page
+    assert f'href="/api/cases/{case.id}/exports/{exp.id}">CSV</a>' in page
+    assert f'href="/api/cases/{case.id}/exports/{exp.id}?format=xlsx">Excel</a>' in page

@@ -53,7 +53,8 @@ main { max-width: 1480px; margin: 0 auto; padding: 1.25rem 1.5rem 3rem; }
 .review-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 1.25rem; align-items: start; margin-top: 1.25rem; }
 .stack > * + * { margin-top: 1.25rem; }
 .sticky { position: sticky; top: 1rem; }
-@media (max-width: 1000px) { .review-grid { grid-template-columns: 1fr; } .sticky { position: static; } }
+/* 1300px: a 1536 or 1920 screen at 150 % zoom (projector) = one column, the bank table is never cut */
+@media (max-width: 1300px) { .review-grid { grid-template-columns: 1fr; } .sticky { position: static; } }
 @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } main { padding: .75rem .75rem 2rem; } .topbar { padding: .6rem .75rem; } }
 
 /* ---- Cards ---- */

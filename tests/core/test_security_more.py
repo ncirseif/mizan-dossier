@@ -5,7 +5,7 @@ import csv
 import io
 
 from app.core.config import settings
-from app.core.models import ProposalKind
+from app.core.models import ProposalKind, User
 from app.dossiers import service
 from app.dossiers.export import _safe
 from tests.conftest import login
@@ -21,7 +21,7 @@ def test_client_cannot_reach_cabinet_pages_audit_or_exports(seeded, make_client)
     cs = login(c, "sami")
     cid = _case(c, cs)
     assert c.get(f"/api/cases/{cid}/audit").status_code == 403
-    assert c.get(f"/api/cases/{cid}/exports/1").status_code == 403
+    assert c.get(f"/api/cases/{cid}/exports/1").status_code == 404   # v1.9: no approved export of hers
     assert c.get("/api/audit/verify").status_code == 403
     assert c.get("/cabinet").status_code == 403
     assert c.get("/cabinet/security").status_code == 403
@@ -87,12 +87,14 @@ def test_no_route_can_modify_the_audit_log():
             assert "audit" not in r.path and "events" not in r.path, r.path
 
 
-def test_export_needs_its_own_approval_and_client_cannot_download(seeded, make_client, db):
+def test_export_needs_its_own_approval_and_client_gets_only_her_own(seeded, make_client, db):
     sami, expert = make_client(), make_client()
     cs, ce = login(sami, "sami"), login(expert, "expert")
     cid = _case(sami, cs)
     from app.core.models import Case
     case = db.get(Case, cid)
+    from tests.dossiers.factory import approve_summary
+    approve_summary(db, case)                         # v1.9 strict: export only after an approved summary
     p = service.create_proposal(db, case, ProposalKind.EXPORT, "Export", "CSV", revision=case.revision,
                                 created_by="user:3")
     db.commit()
@@ -101,7 +103,15 @@ def test_export_needs_its_own_approval_and_client_cannot_download(seeded, make_c
     exp_id = r.json()["export_id"]
     assert exp_id
     assert expert.get(f"/api/cases/{cid}/exports/{exp_id}").status_code == 200
-    assert sami.get(f"/api/cases/{cid}/exports/{exp_id}").status_code == 403
+    assert sami.get(f"/api/cases/{cid}/exports/{exp_id}").status_code == 200   # v1.9: approved, her own case
+    db.expire_all()                                   # the approval went through the route (another session)
+    users = {u.username: u for u in db.query(User).all()}
+    assert [e.id for e in service.client_exports(db, users["sami"], case)] == [exp_id]   # the link D shows
+    assert service.client_exports(db, users["leila"], case) == []
+    assert service.client_exports(db, users["expert"], case) == []
+    leila = make_client()
+    login(leila, "leila")
+    assert leila.get(f"/api/cases/{cid}/exports/{exp_id}").status_code == 404
 
 
 def test_security_page_and_tamper_simulation_leave_real_log_intact(seeded, make_client, db):

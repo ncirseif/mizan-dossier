@@ -278,6 +278,8 @@ def _highlight(tool: str, observation: str | None) -> str | None:
 
 def _photo_entries(view: CaseView, fbd: dict[int, dict[str, FieldOut]]) -> list[PhotoEntry]:
     out = []
+    # B (v1.9): « photo à saisir par le cabinet » on the case = the photo may have no field at all yet
+    cabinet_photo = "photo à saisir" in (view.case.status_reason or "").lower()
     for d in view.documents:
         if not (d.mime or "").startswith("image/") or d.status != DocStatus.ACTIVE:
             continue
@@ -285,7 +287,7 @@ def _photo_entries(view: CaseView, fbd: dict[int, dict[str, FieldOut]]) -> list[
         values = [(n, fm.get(n)) for n in PHOTO_FIELDS]
         missing = any(f is None or not (f.value_display or f.value_text) for _, f in values)
         asked = "vérifier" in (d.status_reason or "").lower()
-        if asked or (missing and fm):
+        if asked or (missing and (fm or cabinet_photo)):
             out.append(PhotoEntry(d, values, needed=True))
     return out
 

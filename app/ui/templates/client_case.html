@@ -30,6 +30,16 @@
           <div dir="auto">{{ m.body }}</div></article>
       {% else %}<p class="empty">{{ t('no_messages', lang) }}</p>{% endfor %}
     </section>
+    {% if exports %}
+    <section class="card" aria-labelledby="t-export">
+      <h2 id="t-export">⇩ {{ t('client_export_title', lang) }}</h2>
+      <p class="small">{{ t('client_export_text', lang) }}</p>
+      <ul class="files-list">{% for e in exports %}
+        <li><strong dir="auto">{{ e.filename }}</strong> · {{ t('client_export_download', lang) }} :
+          <a href="/api/cases/{{ view.case.id }}/exports/{{ e.id }}">CSV</a>
+          · <a href="/api/cases/{{ view.case.id }}/exports/{{ e.id }}?format=xlsx">Excel</a></li>{% endfor %}</ul>
+    </section>
+    {% endif %}
   </div>
   <div class="stack">
     <section class="card" aria-labelledby="t-add">

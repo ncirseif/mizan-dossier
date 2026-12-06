@@ -63,6 +63,13 @@
           <li class="next"><span class="spinner spinner-sm" aria-hidden="true"></span> <span>{{ t('live_next', lang) }}</span></li>
         </ol>
         {%- endif %}</div></div>
+  {% elif c.status == 'waiting_validation' and not r.pending and c.status_reason %}
+    {#- B v1.9: nothing to ask the client, only the firm can move on (photo to type in, version to confirm) #}
+    <div class="state state-warn cabinet-wait" role="status"><span class="state-icon" aria-hidden="true">✋</span>
+      <div><strong>{{ t('cabinet_wait_title', lang) }}</strong> — <span dir="auto">{{ c.status_reason }}</span><br>{{ t('cabinet_wait_text', lang) }}
+        {%- for pe in r.photo_entries %}
+        <br><a class="btn btn-ok btn-sm" href="#photo-{{ pe.doc.id }}">✎ {{ t('photo_entry_title', lang) }} — <span dir="auto">{{ pe.doc.original_name }}</span> ↓</a>
+        {%- endfor %}</div></div>
   {% elif r.rules_completed %}
     <div class="state state-info" role="status"><span class="state-icon" aria-hidden="true">⚙</span>
       <div><strong>{{ t('rules_done_title', lang) }}</strong><br>{{ t('rules_done_text', lang) }}</div></div>
@@ -87,6 +94,14 @@
         </div></div>
     </form>
   {% endfor %}
+  {#- a photo the firm must type in: reachable from the top (the banner above already links it when nothing else waits) #}
+  {% if c.status != 'analyzing' and not (c.status == 'waiting_validation' and not r.pending and c.status_reason) %}
+  {% for pe in r.photo_entries %}
+    <p class="state state-warn ptop"><span class="state-icon" aria-hidden="true">✎</span>
+      <span><strong>{{ t('photo_entry_title', lang) }}</strong> — <span dir="auto">{{ pe.doc.original_name }}</span> ·
+        <a href="#photo-{{ pe.doc.id }}">{{ t('photo_entry_go', lang) }} ↓</a></span></p>
+  {% endfor %}
+  {% endif %}
   {% if r.is_stub %}
     <div class="state state-warn"><span class="state-icon" aria-hidden="true">⚠</span>
       <div><strong>{{ t('stub_title', lang) }}</strong> — {{ t('stub_text', lang) }}</div></div>
@@ -286,7 +301,9 @@
         </form>
       </div>
       {% else %}
-        <p class="empty">{{ t('no_pending', lang) }}</p>
+        {% if c.status == 'waiting_validation' and c.status_reason %}
+        <p class="empty">{{ t('no_pending_cabinet', lang) }} <span dir="auto">{{ c.status_reason }}</span></p>
+        {% else %}<p class="empty">{{ t('no_pending', lang) }}</p>{% endif %}
       {% endfor %}
 
       {% for p in r.stale %}

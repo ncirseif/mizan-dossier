@@ -45,6 +45,7 @@ from app.core.models import (
     Document,
     DocStatus,
     Event,
+    Export,
     ExtractedField,
     JournalLine,
     Link,
@@ -354,6 +355,15 @@ def client_can_download(db: Session, case: Case, exp) -> bool:
     p = db.get(Proposal, exp.proposal_id)
     return (p is not None and p.case_id == case.id and p.kind == ProposalKind.EXPORT
             and p.status == ProposalStatus.APPROVED and p.revision == case.revision)
+
+
+def client_exports(db: Session, user: User, case: Case) -> list:
+    """Integration (A, v1.9): the exports the connected CLIENT may download on their case page (D calls
+    _b("client_exports")). Same rule as the download route: own case + client_can_download. Accountant -> []."""
+    if user.role == Role.ACCOUNTANT or user.client_id != case.client_id:
+        return []
+    exps = db.execute(select(Export).where(Export.case_id == case.id).order_by(Export.id.desc())).scalars().all()
+    return [e for e in exps if client_can_download(db, case, e)]
 
 
 def last_rejection(db: Session, case: Case) -> dict | None:
@@ -679,5 +689,5 @@ __all__ = [
     "run_analysis_job", "create_proposal", "decide", "list_cases", "build_case_view", "client_messages",
     "correct_field", "bump_revision", "content_hash", "set_status", "recover_interrupted_analyses",
     "ALLOWED_TRANSITIONS", "IllegalTransition", "relaunch_analysis", "confirm_version", "last_rejection",
-    "export_allowed", "client_can_download", "cabinet_waiting_reason",
+    "export_allowed", "client_can_download", "client_exports", "cabinet_waiting_reason",
 ]

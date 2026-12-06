@@ -152,7 +152,10 @@ def client_case(case_id: int, request: Request, user: User | None = Depends(curr
     user = need(user, Role.CLIENT)
     case = load_case_for(user, case_id, db)
     view = service.build_case_view(db, user, case)
-    return render(request, "client_case.html", user, view=view, steps=CLIENT_STEPS,
+    # B decides which exports the client may download (approved, own case, current revision); no link until then
+    mine = _b("client_exports")
+    exports = list(mine(db, user, case)) if mine else []
+    return render(request, "client_case.html", user, view=view, steps=CLIENT_STEPS, exports=exports,
                   step_index=CLIENT_STEPS.index(view.case.client_status)
                   if view.case.client_status in CLIENT_STEPS else 0,
                   analyzing=case.status == "analyzing")

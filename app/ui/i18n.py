@@ -247,6 +247,19 @@ _T: dict[str, tuple[str, str, str]] = {
     "reject_ph": ("Ex. : montant à revoir avec le client", "E.g.: amount to review with the client",
                   "مثال: مبلغ يجب مراجعته مع العميل"),
     "no_pending": ("Aucune proposition en attente.", "No proposal waiting.", "لا يوجد اقتراح في الانتظار."),
+    "no_pending_cabinet": ("Aucune proposition : rien n'est demandé au client. La suite dépend du cabinet :",
+                           "No proposal: nothing is asked of the client. The next step is the firm's:",
+                           "لا يوجد اقتراح: لا يُطلب شيء من الحريف. الخطوة التالية بيد المكتب:"),
+    "cabinet_wait_title": ("En attente de la décision du cabinet", "Waiting for the firm's decision",
+                           "في انتظار قرار المكتب"),
+    "cabinet_wait_text": ("Rien n'est demandé au client : c'est à vous d'agir ci-dessous.",
+                          "Nothing is asked of the client: it is up to you, below.",
+                          "لا يُطلب شيء من الحريف: القرار لكم أدناه."),
+    "client_export_title": ("Export comptable", "Accounting export", "التصدير المحاسبي"),
+    "client_export_text": ("Le cabinet a approuvé l'export de votre dossier.",
+                           "The firm approved the export of your file.",
+                           "صادق المكتب على تصدير ملفكم."),
+    "client_export_download": ("Télécharger", "Download", "تنزيل"),
     "stale": ("Périmée", "Stale", "ملغاة: تغيّر الملف"),
     "stale_text": ("Le dossier a changé depuis cette proposition : rechargez.",
                    "The file changed since this proposal: reload.", "تغير الملف منذ هذا الاقتراح: أعد التحميل."),
@@ -361,6 +374,7 @@ _T: dict[str, tuple[str, str, str]] = {
     "intent_other": ("autre demande", "other request", "طلب آخر"),
     # ---- v1.6: photo entry, restart, highlights, decision panel, queue ----
     "photo_entry_title": ("Saisir les champs de la photo", "Type the photo's fields", "إدخال حقول الصورة"),
+    "photo_entry_go": ("Ouvrir le formulaire", "Open the form", "فتح الاستمارة"),
     "photo_entry_text": ("L'agent n'a pas lu cette photo automatiquement : rien n'est deviné. Saisissez les valeurs "
                          "lues sur la photo ; l'analyse repart toute seule.",
                          "The agent did not read this photo automatically: nothing is guessed. Type the values you "
