@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ t('audit', lang) }}{% endblock %}
+{% block crumbs %}<li><a href="/cabinet">{{ t('queue', lang) }}</a></li><li><a href="/cabinet/cases/{{ case.id }}">{{ t('case_no', lang, id=case.id) }}</a></li><li aria-current="page">{{ t('audit', lang) }}</li>{% endblock %}
 {% block content %}
 <section class="card">
   <h1 class="card-title">{{ t('audit', lang) }} — {{ t('case_no', lang, id=case.id) }}</h1>

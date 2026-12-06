@@ -6,37 +6,54 @@
   <title>{% block title %}Mizan{% endblock %} · Mizan</title>
   <link rel="stylesheet" href="/static/mizan.css?v=20">
   <link rel="stylesheet" href="/static/premium.css?v=28">
-  <script src="/static/mizan.js?v=20" defer></script>
+  <link rel="stylesheet" href="/static/shell.css?v=3">
+  <script src="/static/mizan.js?v=21" defer></script>
 </head>
 {% if self.autorefresh() == '1' %}<noscript><meta http-equiv="refresh" content="4"></noscript>{% endif %}
 <body data-autorefresh="{% block autorefresh %}0{% endblock %}">
 <a class="skip" href="#main">{{ t('skip', lang) }}</a>
+{%- set path = request.url.path %}
 <header class="topbar">
   <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><span class="ico ico-scale" aria-hidden="true"></span></span><span class="brand-name">Mizan</span><small>ميزان</small></a>
-  <nav aria-label="Menu">
-    {% if user and user.role == 'accountant' %}
-      <a href="/cabinet">{{ t('queue', lang) }}</a>
-      <a href="/cabinet/sent-data">{{ t('sent_data', lang) }}</a>
-    {% elif user %}
-      <a href="/client">{{ t('my_files', lang) }}</a>
-    {% endif %}
-    <span class="lang" role="group" aria-label="{{ t('language', lang) }}">
-      <a href="?lang=fr" lang="fr" class="{{ 'on' if lang=='fr' }}" {% if lang=='fr' %}aria-current="true"{% endif %}>FR</a>
-      <a href="?lang=ar" lang="ar" class="{{ 'on' if lang=='ar' }}" {% if lang=='ar' %}aria-current="true"{% endif %}>ع</a>
-      <a href="?lang=en" lang="en" class="{{ 'on' if lang=='en' }}" {% if lang=='en' %}aria-current="true"{% endif %}>EN</a>
-    </span>
-    <button type="button" class="btn-top" id="toggle-big" title="{{ t('projector', lang) }}"
-            aria-label="{{ t('projector', lang) }}" aria-pressed="false" hidden>A+</button>
+  {% if user %}
+  <button type="button" class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="site-menu"
+          data-label-open="{{ t('menu', lang) }}" data-label-close="{{ t('menu_close', lang) }}" hidden>
+    <span class="nav-toggle-bars" aria-hidden="true"></span><span class="nav-toggle-text">{{ t('menu', lang) }}</span></button>
+  {% endif %}
+  <div class="site-menu" id="site-menu">
     {% if user %}
-      <span class="who">{{ user.display_name }}</span>
-      <form class="inline" method="post" action="/logout">
-        <input type="hidden" name="csrf_token" value="{{ csrf }}">
-        <button class="btn-top" type="submit">{{ t('logout', lang) }}</button>
-      </form>
+    <nav class="primary-nav" aria-label="{{ t('main_nav', lang) }}">
+      {% if user.role == 'accountant' %}
+        {%- set on_queue = path == '/cabinet' or path.startswith('/cabinet/cases') %}
+        <a href="/cabinet" class="{{ 'on' if on_queue }}" {% if on_queue %}aria-current="page"{% endif %}><span class="ico ico-inbox" aria-hidden="true"></span>{{ t('queue', lang) }}</a>
+        {%- set on_sent = path.startswith('/cabinet/sent-data') %}
+        <a href="/cabinet/sent-data" class="{{ 'on' if on_sent }}" {% if on_sent %}aria-current="page"{% endif %}><span class="ico ico-shield" aria-hidden="true"></span>{{ t('sent_data', lang) }}</a>
+      {% else %}
+        {%- set on_files = path.startswith('/client') %}
+        <a href="/client" class="{{ 'on' if on_files }}" {% if on_files %}aria-current="page"{% endif %}><span class="ico ico-file" aria-hidden="true"></span>{{ t('my_files', lang) }}</a>
+      {% endif %}
+    </nav>
     {% endif %}
-  </nav>
+    <div class="utility">
+      <span class="lang" role="group" aria-label="{{ t('language', lang) }}">
+        <a href="?lang=fr" lang="fr" class="{{ 'on' if lang=='fr' }}" {% if lang=='fr' %}aria-current="true"{% endif %}>FR</a>
+        <a href="?lang=ar" lang="ar" class="{{ 'on' if lang=='ar' }}" {% if lang=='ar' %}aria-current="true"{% endif %}>ع</a>
+        <a href="?lang=en" lang="en" class="{{ 'on' if lang=='en' }}" {% if lang=='en' %}aria-current="true"{% endif %}>EN</a>
+      </span>
+      <button type="button" class="btn-top" id="toggle-big" title="{{ t('projector', lang) }}"
+              aria-label="{{ t('projector', lang) }}" aria-pressed="false" hidden>A+<span class="in-menu"> · {{ t('projector_short', lang) }}</span></button>
+      {% if user %}
+        <span class="who">{{ user.display_name }}</span>
+        <form class="inline" method="post" action="/logout">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <button class="btn-top" type="submit">{{ t('logout', lang) }}</button>
+        </form>
+      {% endif %}
+    </div>
+  </div>
 </header>
 <main id="main">
+  {%- if self.crumbs()|trim %}<nav class="crumbs" aria-label="{{ t('breadcrumb', lang) }}"><ol>{% block crumbs %}{% endblock %}</ol></nav>{% endif %}
   {% for f in flashes %}<div class="flash {{ f.kind }}" role="{{ 'alert' if f.kind != 'ok' else 'status' }}">
     {%- if f.kind == 'ok' %}✓ {% elif f.kind == 'stale' %}↻ {% else %}⚠ {% endif %}{{ f.text }}
     {%- if f.kind == 'stale' %} <a href="">{{ t('reload', lang) }}</a>{% endif %}</div>{% endfor %}

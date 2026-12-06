@@ -22,6 +22,35 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  // Mobile menu: a disclosure button opens the header panel as a drawer. Without JS the panel simply stays open.
+  const toggle = document.getElementById("nav-toggle");
+  const menu = document.getElementById("site-menu");
+  if (toggle && menu) {
+    const mq = window.matchMedia("(max-width: 860px)");
+    const text = toggle.querySelector(".nav-toggle-text");
+    const setOpen = (open, restoreFocus) => {
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+      document.documentElement.classList.toggle("menu-open", open);
+      if (text) text.textContent = open ? toggle.dataset.labelClose : toggle.dataset.labelOpen;
+      if (open) { const first = menu.querySelector("a, button"); if (first) first.focus(); }
+      else if (restoreFocus) toggle.focus();
+    };
+    toggle.hidden = false;
+    toggle.addEventListener("click", () => setOpen(toggle.getAttribute("aria-expanded") !== "true", false));
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && toggle.getAttribute("aria-expanded") === "true") { e.preventDefault(); setOpen(false, true); }
+    });
+    document.addEventListener("click", (e) => {
+      if (toggle.getAttribute("aria-expanded") === "true" && !menu.contains(e.target) && !toggle.contains(e.target)) setOpen(false, false);
+    });
+    // Leaving the menu with Tab closes it (focus never ends up hidden behind the drawer)
+    menu.addEventListener("focusout", (e) => {
+      if (mq.matches && toggle.getAttribute("aria-expanded") === "true" && e.relatedTarget && !menu.contains(e.relatedTarget) && e.relatedTarget !== toggle) setOpen(false, false);
+    });
+    const onChange = () => { if (!mq.matches) setOpen(false, false); };
+    if (mq.addEventListener) mq.addEventListener("change", onChange); else mq.addListener(onChange);
+  }
+
   // Projector mode toggle (A+)
   const big = document.getElementById("toggle-big");
   if (big) {

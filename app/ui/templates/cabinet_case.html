@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ t('case_no', lang, id=view.case.id) }}{% endblock %}
 {% block autorefresh %}{{ '1' if view.case.status == 'analyzing' else '0' }}{% endblock %}
+{% block crumbs %}<li><a href="/cabinet">{{ t('queue', lang) }}</a></li><li aria-current="page">{{ view.case.client_name }} · {{ t('case_no', lang, id=view.case.id) }}</li>{% endblock %}
 {% macro j_badge(status) -%}
   <span class="badge jb-{{ status or 'none' }}">{{ t('js_' ~ (status or 'none'), lang) }}</span>
 {%- endmacro %}

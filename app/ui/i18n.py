@@ -30,6 +30,12 @@ _T: dict[str, tuple[str, str, str]] = {
     "skip": ("Aller au contenu", "Skip to content", "انتقل إلى المحتوى"),
     "language": ("Langue", "Language", "اللغة"),
     "back": ("Retour", "Back", "رجوع"),
+    "menu": ("Menu", "Menu", "القائمة"),
+    "menu_close": ("Fermer le menu", "Close menu", "إغلاق القائمة"),
+    "main_nav": ("Navigation principale", "Main navigation", "التنقل الرئيسي"),
+    "breadcrumb": ("Fil d'Ariane", "Breadcrumb", "مسار التنقل"),
+    "account": ("Compte", "Account", "الحساب"),
+    "projector_short": ("Texte agrandi", "Larger text", "نص أكبر"),
     "dash": ("—", "—", "—"),
 
     # ---- Statuses (internal + the 4 client states)
