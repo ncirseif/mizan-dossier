@@ -2,6 +2,14 @@
 {% block title %}{{ t('queue', lang) }}{% endblock %}
 {% block autorefresh %}{{ '1' if cases|selectattr('status','equalto','analyzing')|list else '0' }}{% endblock %}
 {% block content %}
+<section class="how" aria-labelledby="t-how">
+  <h2 id="t-how" class="how-title">{{ t('how_title', lang) }}</h2>
+  <ol class="how-steps">
+    <li><span class="how-n" aria-hidden="true">1</span><span class="ico ico-file" aria-hidden="true"></span><p>{{ t('how_k1', lang) }}</p></li>
+    <li><span class="how-n" aria-hidden="true">2</span><span class="ico ico-compare" aria-hidden="true"></span><p>{{ t('how_k2', lang) }}</p></li>
+    <li><span class="how-n" aria-hidden="true">3</span><span class="ico ico-hand" aria-hidden="true"></span><p>{{ t('how_k3', lang) }}</p></li>
+  </ol>
+</section>
 <section class="card" aria-labelledby="t-queue">
   <h1 id="t-queue" class="card-title">{{ t('queue', lang) }}</h1>
   {% if cases|selectattr('status','equalto','analyzing')|list %}

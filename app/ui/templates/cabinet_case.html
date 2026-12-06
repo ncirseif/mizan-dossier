@@ -371,8 +371,16 @@
                 {%- elif s.highlight == 'refused' %} <span class="hl hl-refused">⛔ {{ t('hl_refused', lang) }}</span>
                 {%- elif s.highlight == 'journal_open' %} <span class="hl hl-journal"><span class="ico ico-sheet" aria-hidden="true"></span> {{ t('hl_journal_open', lang, j=k.justified, n=k.bank_lines_in_scope) }}</span>{% endif %}
                 <span class="step-time num">{{ s.time }}</span></div>
+              {% if s.plain and lang == 'fr' %}
+              <p class="step-plain">{{ s.plain }}</p>
+              {% if s.observation or s.rationale %}<details class="step-more"><summary>{{ t('tech_details', lang) }}</summary>
+                {% if s.observation %}<p class="step-obs" dir="auto"><span class="sr-only">{{ t('observation', lang) }} : </span>{{ s.observation }}</p>{% endif %}
+                {% if s.rationale %}<p class="step-why"><span class="ico ico-info" aria-hidden="true"></span><span class="sr-only">{{ t('why', lang) }} : </span><em dir="auto">{{ s.rationale }}</em></p>{% endif %}
+              </details>{% endif %}
+              {% else %}
               {% if s.observation %}<p class="step-obs" dir="auto"><span class="sr-only">{{ t('observation', lang) }} : </span>{{ s.observation }}</p>{% endif %}
               {% if s.rationale %}<p class="step-why"><span class="ico ico-info" aria-hidden="true"></span><span class="sr-only">{{ t('why', lang) }} : </span><em dir="auto">{{ s.rationale }}</em></p>{% endif %}
+              {% endif %}
             </div>
           </li>
           {% endfor %}

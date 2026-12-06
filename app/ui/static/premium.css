@@ -385,3 +385,27 @@ html.big .giant { font-size: 5.4rem; }
 .doclist li.current { background: var(--info-bg); border-radius: 8px; }
 .collect-box { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin: .6rem 0; }
 .collect-box form { margin: 0; }
+
+/* « Comment ça marche »: what the platform does, in 3 plain steps */
+.how { margin: 0 0 1.1rem; }
+.how-title { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); margin: 0 0 .5rem; font-weight: 700; }
+.how-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .7rem; }
+.how-steps li { position: relative; display: flex; gap: .65rem; align-items: flex-start; margin: 0; padding: .85rem .95rem;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-sm); }
+.how-steps .how-n { flex: none; display: grid; place-items: center; width: 1.6rem; height: 1.6rem; border-radius: 50%;
+  background: var(--navy, #10233f); color: #fff; font-weight: 700; font-size: .85rem; }
+.how-steps .ico { flex: none; width: 1.25rem; height: 1.25rem; margin-top: .2rem; color: var(--gold, #c9a25b); }
+.how-steps p { margin: 0; font-size: .9rem; line-height: 1.45; color: var(--ink-2); }
+@media (max-width: 760px) { .how-steps { grid-template-columns: 1fr; } }
+
+/* agent steps: the everyday sentence first, the technical text under « Détails techniques » */
+.step-plain { margin: .3rem 0 0; font-size: .95rem; color: var(--ink); line-height: 1.5; }
+.step.tone-bad .step-plain { color: #8f2a22; font-weight: 550; }
+.step-more { margin-top: .3rem; }
+.step-more > summary { cursor: pointer; font-size: .76rem; color: var(--ink-3); list-style: none; display: inline-flex; gap: .25rem; }
+.step-more > summary::-webkit-details-marker { display: none; }
+.step-more > summary::before { content: "▸"; }
+.step-more[open] > summary::before { content: "▾"; }
+.step-more .step-obs { font-size: .8rem; color: var(--ink-3); }
+.ico-upload { --i: url(/static/icons/upload.svg); } .ico-file { --i: url(/static/icons/file.svg); }
+.ico-compare { --i: url(/static/icons/compare.svg); } .ico-hand { --i: url(/static/icons/hand.svg); }

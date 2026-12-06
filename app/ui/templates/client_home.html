@@ -2,6 +2,14 @@
 {% block title %}{{ t('my_files', lang) }}{% endblock %}
 {% block autorefresh %}{{ '1' if cases|selectattr('status','equalto','analyzing')|list else '0' }}{% endblock %}
 {% block content %}
+<section class="how" aria-labelledby="t-how">
+  <h2 id="t-how" class="how-title">{{ t('how_title', lang) }}</h2>
+  <ol class="how-steps">
+    <li><span class="how-n" aria-hidden="true">1</span><span class="ico ico-upload" aria-hidden="true"></span><p>{{ t('how_c1', lang) }}</p></li>
+    <li><span class="how-n" aria-hidden="true">2</span><span class="ico ico-sheet" aria-hidden="true"></span><p>{{ t('how_c2', lang) }}</p></li>
+    <li><span class="how-n" aria-hidden="true">3</span><span class="ico ico-check-circle" aria-hidden="true"></span><p>{{ t('how_c3', lang) }}</p></li>
+  </ol>
+</section>
 <div class="grid-2">
   <div class="stack">
     <section class="card" aria-labelledby="t-new">

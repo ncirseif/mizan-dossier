@@ -85,6 +85,7 @@ class Step:
                                    # | "rejection" (the agent took the firm's rejection reason into account)
     kind: str = "check"            # icon family: read, understand, search, match, check, draft, security, rules, cost, decision
     tone: str = "ok"               # card colour: ok (green), warn (amber), bad (red), info (blue), draft (gold), muted (grey)
+    plain: str | None = None       # the same step in one everyday sentence (FR), technical text kept under « Détails »
 
 
 @dataclass
@@ -295,6 +296,92 @@ _BAD_OBS = re.compile(r"→\s*(missing|conflict)\b|\b(manquante?|écart de|injoi
 _WARN_OBS = re.compile(r"→\s*review\b|à vérifier|à préciser|ambigu|indisponible|attente", re.I)
 
 
+_AMT = r"([\d   ]+,\d{3})"
+_INTENTS = {"missing_documents": "pièces manquantes", "summary": "synthèse du mois", "status": "état du dossier",
+            "vat": "préparation de la TVA"}
+
+
+def _plain(tool: str, obs: str, highlight: str | None) -> str | None:
+    """Display only (A, v2.5): what the step means for an accountant who is not a computer person.
+    Built from the agent's own trace text; when nothing is recognised, the card keeps the technical text."""
+    o = obs or ""
+    if highlight == "refused":
+        return "Le système a bloqué une action non autorisée de l'IA. Rien n'a été envoyé."
+    if highlight == "rejection":
+        return "Votre refus et son motif ont été transmis à l'IA pour le prochain message."
+    if tool == "read_documents":
+        return "Lecture des fichiers reçus." + (" Une photo est floue : une copie lisible sera demandée."
+                                                if re.search(r"floue|illisible", o, re.I) else "")
+    if tool == "read_journal":
+        return "Lecture du journal des achats (Excel)."
+    if tool == "list_bank_lines":
+        m = re.search(r"(\d+) débit\(s\) à justifier", o)
+        return f"{m.group(1)} paiement(s) à vérifier sur le relevé bancaire." if m else "Lecture du relevé bancaire."
+    if tool == "classify_scope":
+        return ("Aucun frais bancaire ni salaire à mettre de côté." if "aucune ligne" in o
+                else "Frais bancaires ou salaires mis de côté : pas de facture attendue pour eux.")
+    if tool == "extract_invoice":
+        if "déjà lue" in o:
+            return "Facture déjà lue auparavant : rien à refaire."
+        if "saisi(s) par le cabinet" in o:
+            return "Valeurs saisies par le cabinet reprises telles quelles."
+        if "À VÉRIFIER" in o or "copie lisible demandée" in o:
+            return "Photo non lue automatiquement : le cabinet saisit les valeurs."
+        m = re.search(r":\s*(.+?) n° (\S+) du (\S+), net à payer " + _AMT, o)
+        where = "Photo lue sur cet ordinateur" if "OCR local" in o else "Facture lue"
+        if m:
+            check = " Certaines valeurs sont à vérifier." if "à vérifier" in o else ""
+            return f"{where} : {m.group(1)}, n° {m.group(2)}, {m.group(4).strip()} TND à payer.{check}"
+        return where + "."
+    if tool == "link":
+        m = re.search(r"« (.+?) » " + _AMT + r" → (\w+)", o)
+        if m:
+            what = f"Paiement « {m.group(1)} » de {m.group(2).strip()} TND"
+            return what + {"justified": " : la facture correspond.",
+                           "missing": " : aucune facture trouvée.",
+                           "conflict": " : la facture ne correspond pas au montant payé.",
+                           "review": " : plusieurs factures possibles, à vérifier."}.get(m.group(3), ".")
+    if tool == "check_journal":
+        m = re.search(r"(\d+) ligne\(s\) conforme\(s\), (\d+) écart", o)
+        if m:
+            return f"Journal Excel comparé à la banque : {m.group(1)} ligne(s) correcte(s), {m.group(2)} écart(s)."
+    if tool == "understand_request":
+        if "ambigu" in o:
+            return "La période demandée n'est pas claire : une question sera posée au client."
+        m = re.search(r"Intention « (\w+) », période (\d{4})-(\d{2})", o)
+        if m:
+            return f"Demande comprise : {_INTENTS.get(m.group(1), m.group(1))} pour {m.group(3)}/{m.group(2)}."
+    if tool == "get_alerts":
+        m = re.search(r"(\d+) alerte", o)
+        return f"Bilan : {m.group(1)} point(s) à régler." if m else None
+    if tool == "resolve_versions":
+        return ("Recherche de doublons et de factures corrigées : rien à signaler." if "aucune" in o
+                else "Doublon ou facture corrigée repéré : voir le détail.")
+    if tool in ("propose_reminder", "propose_summary", "propose_clarification"):
+        return "Message préparé pour le client. Il attend votre validation : rien n'est envoyé sans vous."
+    if tool == "security_alert":
+        return "Une pièce contient une consigne cachée adressée à l'IA : elle a été ignorée."
+    if tool == "actions_ouvertes":
+        return ("Tous les paiements sont traités : le système autorise la préparation du message."
+                if "ambiguë" not in o else "Période floue : le système n'autorise qu'une question au client.")
+    if tool == "controle_periode":
+        return "Vérification des dates des factures par rapport à la période."
+    if tool == "complete_par_regle":
+        return "Travail terminé par les règles automatiques du système."
+    if tool == "attente_cabinet":
+        return "Rien à demander au client : c'est au cabinet d'agir."
+    if tool == "collecte_du_mois":
+        return "Factures gardées pendant le mois ; le relevé bancaire sera demandé à la fin du mois."
+    if tool in ("version_a_confirmer", "confirm_version"):
+        return "Une facture corrigée est arrivée : le cabinet choisit la version à garder."
+    if tool == "reponse_sans_outil":
+        return "L'IA a répondu hors cadre : le système lui a redemandé."
+    if tool == "cout_modele":
+        m = re.search(r"(\d+) appel", o)
+        return f"Coût : {m.group(1)} appel(s) à l'IA locale, 0 TND." if m else None
+    return None
+
+
 def _tone_kind(tool: str, observation: str | None, highlight: str | None) -> tuple[str, str]:
     """Display only (A, premium trace): which icon and which colour a step gets. Read from the trace C wrote;
     nothing is decided here. Red = the code blocked something or a real problem; amber = to look at; green = normal."""
@@ -418,6 +505,7 @@ def build_review(view: CaseView, line_id: int | None, doc_id: int | None,
             s.output_summary, s.rationale, _local(s.created_at).strftime("%H:%M:%S"), _highlight(s.tool, s.output_summary)))
         st = steps[s.revision][-1]
         st.tone, st.kind = _tone_kind(st.tool, st.observation, st.highlight)
+        st.plain = _plain(st.tool, st.observation or "", st.highlight)
 
     journal_line = journal_payable = None
     if selected_journal and selected_journal.bank_line_id in lines:
