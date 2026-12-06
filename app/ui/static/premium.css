@@ -306,3 +306,72 @@ html.big .giant { font-size: 5.4rem; }
 .meter-full::-moz-progress-bar { background: var(--ok); }
 .card-title { display: flex; align-items: center; gap: .6rem; }
 .b-stale::before { display: none; }
+
+/* ================= Agent trace as cards: icon = what the agent did, colour = how it went ================= */
+.ico-check-circle { --i: url(/static/icons/check-circle.svg); } .ico-alert-circle { --i: url(/static/icons/alert-circle.svg); }
+.ico-alert { --i: url(/static/icons/alert.svg); }  .ico-info { --i: url(/static/icons/info.svg); }
+.ico-k-read { --i: url(/static/icons/file.svg); }        .ico-k-understand { --i: url(/static/icons/sparkles.svg); }
+.ico-k-search { --i: url(/static/icons/search.svg); }    .ico-k-match { --i: url(/static/icons/link.svg); }
+.ico-k-check { --i: url(/static/icons/shield.svg); }     .ico-k-draft { --i: url(/static/icons/pencil.svg); }
+.ico-k-security { --i: url(/static/icons/shield-x.svg); } .ico-k-rules { --i: url(/static/icons/gear.svg); }
+.ico-k-cost { --i: url(/static/icons/cpu.svg); }         .ico-k-decision { --i: url(/static/icons/hand.svg); }
+
+.run-sum { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; margin: .2rem 0 .9rem; }
+.rs { display: inline-flex; align-items: center; gap: .3rem; padding: .2rem .6rem; border-radius: 999px; font-size: .82rem;
+  font-weight: 650; border: 1px solid; }
+.rs .ico { width: .95rem; height: .95rem; vertical-align: 0; }
+.rs-ok { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-line); }
+.rs-warn { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); }
+.rs-bad { color: var(--bad); background: var(--bad-bg); border-color: var(--bad-line); }
+.rs-bar { flex: 1 1 8rem; display: flex; gap: 2px; height: 6px; min-width: 8rem; }
+.rs-bar i { flex: 1; border-radius: 3px; background: var(--ok); opacity: .55; }
+.rs-bar i.t-warn { background: var(--warn); opacity: .85; } .rs-bar i.t-bad { background: var(--bad); opacity: 1; }
+.rs-bar i.t-info { background: var(--info); opacity: .8; } .rs-bar i.t-draft { background: var(--gold); opacity: 1; }
+.rs-bar i.t-muted { background: var(--line-2); opacity: 1; }
+
+.trace.steps { counter-reset: none; display: grid; gap: .5rem; }
+.trace.steps li.step { display: flex; gap: .8rem; align-items: flex-start; margin: 0; padding: .75rem .9rem;
+  border: 1px solid var(--line); border-inline-start: 3px solid var(--ok); border-radius: 12px; background: var(--surface);
+  box-shadow: var(--shadow-sm); transition: box-shadow .15s, transform .15s; }
+.trace.steps li.step::before { display: none; }
+.trace.steps li.step:hover { box-shadow: 0 6px 18px -10px rgba(14, 23, 38, .25); }
+.step-ico { flex: none; display: grid; place-items: center; width: 2.1rem; height: 2.1rem; border-radius: 10px;
+  color: var(--ok); background: var(--ok-bg); box-shadow: inset 0 0 0 1px var(--ok-line); }
+.step-ico .ico { width: 1.1rem; height: 1.1rem; vertical-align: 0; }
+.step-body { flex: 1; min-width: 0; }
+.step .trace-head { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .55rem; }
+.step .trace-head strong { font-size: .95rem; font-weight: 650; color: var(--ink); }
+.step-time { margin-inline-start: auto; font-size: .75rem; color: var(--ink-3); }
+.step-obs { margin: .3rem 0 0; font-size: .88rem; color: var(--ink-2); line-height: 1.5; overflow-wrap: anywhere; }
+.step-why { display: flex; gap: .35rem; align-items: flex-start; margin: .35rem 0 0; font-size: .8rem; color: var(--ink-3); }
+.step-why .ico { width: .9rem; height: .9rem; margin-top: .15rem; vertical-align: 0; }
+.step-why em { font-style: normal; }
+
+.step.tone-warn { border-inline-start-color: var(--warn); background: linear-gradient(90deg, #fffaf0, #fff 60%); }
+.step.tone-warn .step-ico { color: var(--warn); background: var(--warn-bg); box-shadow: inset 0 0 0 1px var(--warn-line); }
+.step.tone-bad { border-color: var(--bad-line); border-inline-start-color: var(--bad); background: linear-gradient(90deg, #fff4f3, #fff 65%); }
+.step.tone-bad .step-ico { color: #fff; background: var(--bad); box-shadow: 0 4px 10px -4px rgba(194, 53, 43, .6); }
+.step.tone-bad .trace-head strong { color: var(--bad); }
+.step.tone-info { border-inline-start-color: var(--info); background: linear-gradient(90deg, #f3f7ff, #fff 60%); }
+.step.tone-info .step-ico { color: var(--info); background: var(--info-bg); box-shadow: inset 0 0 0 1px var(--info-line); }
+.step.tone-draft { border-color: var(--gold-2); border-inline-start-color: var(--gold); background: linear-gradient(90deg, #fdf8ee, #fff 60%); }
+.step.tone-draft .step-ico { color: #8a6a2c; background: #f8efdc; box-shadow: inset 0 0 0 1px var(--gold-2); }
+.step.tone-muted { border-inline-start-color: var(--line-2); background: #fbfcfd; box-shadow: none; }
+.step.tone-muted .step-ico { color: var(--ink-3); background: var(--bg-2); box-shadow: none; }
+.step.tone-muted .step-obs { font-size: .8rem; }
+/* the old timeline/highlight rules do not apply to cards */
+.trace.steps li.hl-refused, .trace.steps li.hl-journal_open, .trace.steps li.hl-rejection { padding-inline-start: .9rem; border-radius: 12px; }
+[dir=rtl] .trace.steps li.hl-refused, [dir=rtl] .trace.steps li.hl-journal_open, [dir=rtl] .trace.steps li.hl-rejection { padding-inline-end: .9rem; border-radius: 12px; }
+[dir=rtl] .step.tone-warn, [dir=rtl] .step.tone-bad, [dir=rtl] .step.tone-info, [dir=rtl] .step.tone-draft { background-image: none; }
+.trace-rev { margin-bottom: .4rem; }
+.trace-rev > summary { font-weight: 650; }
+/* tone wins over the base card rule (same specificity + later) */
+.trace.steps li.step.tone-warn { border-color: var(--warn-line); border-inline-start-color: var(--warn); background: linear-gradient(90deg, #fff8ea, #fff 55%); }
+.trace.steps li.step.tone-bad { border-color: var(--bad-line); border-inline-start-color: var(--bad); background: linear-gradient(90deg, #fff1ef, #fff 60%); }
+.trace.steps li.step.tone-info { border-color: var(--info-line); border-inline-start-color: var(--info); background: linear-gradient(90deg, #eff5ff, #fff 55%); }
+.trace.steps li.step.tone-draft { border-color: var(--gold-2); border-inline-start-color: var(--gold); background: linear-gradient(90deg, #fcf5e6, #fff 55%); }
+.trace.steps li.step.tone-muted { border-inline-start-color: var(--line-2); background: #fbfcfd; box-shadow: none; }
+[dir=rtl] .trace.steps li.step.tone-warn { background: linear-gradient(270deg, #fff8ea, #fff 55%); }
+[dir=rtl] .trace.steps li.step.tone-bad { background: linear-gradient(270deg, #fff1ef, #fff 60%); }
+[dir=rtl] .trace.steps li.step.tone-info { background: linear-gradient(270deg, #eff5ff, #fff 55%); }
+[dir=rtl] .trace.steps li.step.tone-draft { background: linear-gradient(270deg, #fcf5e6, #fff 55%); }

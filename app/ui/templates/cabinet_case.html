@@ -344,17 +344,29 @@
         {% set nref = steps|selectattr('highlight', 'equalto', 'refused')|list|length %}
         <summary>{{ t('trace_rev', lang, rev=rev) }} <span class="muted small">· {{ t('n_steps', lang, n=steps|length) }}</span>
           {%- if nref %} <span class="hl hl-refused">⛔ {{ t('hl_count', lang, n=nref) }}</span>{% endif %}</summary>
-        <ol class="trace">
+        {%- set n_ok = steps|selectattr('tone', 'equalto', 'ok')|list|length %}
+        {%- set n_warn = steps|selectattr('tone', 'equalto', 'warn')|list|length %}
+        {%- set n_bad = steps|selectattr('tone', 'equalto', 'bad')|list|length %}
+        <div class="run-sum" aria-hidden="true">
+          <span class="rs rs-ok"><span class="ico ico-check-circle"></span><b class="num">{{ n_ok }}</b></span>
+          {%- if n_warn %}<span class="rs rs-warn"><span class="ico ico-alert-circle"></span><b class="num">{{ n_warn }}</b></span>{% endif %}
+          {%- if n_bad %}<span class="rs rs-bad"><span class="ico ico-alert"></span><b class="num">{{ n_bad }}</b></span>{% endif %}
+          <span class="rs-bar">{% for s in steps %}<i class="t-{{ s.tone }}"></i>{% endfor %}</span>
+        </div>
+        <ol class="trace steps">
           {% for s in steps %}
-          <li class="{{ 'hl-' ~ s.highlight if s.highlight }}">
-            <div class="trace-head"><strong>{{ tool_label(s.tool, lang) }}</strong>
-              {% if s.target %}<span class="target" dir="auto">{{ s.target }}</span>{% endif %}
-              {%- if s.highlight == 'rejection' %} <span class="hl hl-rejection">↩ {{ t('hl_rejection', lang) }}</span>
-              {%- elif s.highlight == 'refused' %} <span class="hl hl-refused">⛔ {{ t('hl_refused', lang) }}</span>
-              {%- elif s.highlight == 'journal_open' %} <span class="hl hl-journal"><span class="ico ico-sheet" aria-hidden="true"></span> {{ t('hl_journal_open', lang, j=k.justified, n=k.bank_lines_in_scope) }}</span>{% endif %}
-              <span class="small muted num">{{ s.time }}</span></div>
-            {% if s.observation %}<div class="small"><span class="tag">{{ t('observation', lang) }}</span> <span dir="auto">{{ s.observation }}</span></div>{% endif %}
-            {% if s.rationale %}<div class="small"><span class="tag">{{ t('why', lang) }}</span> <em dir="auto">{{ s.rationale }}</em></div>{% endif %}
+          <li class="step tone-{{ s.tone }} {{ 'hl-' ~ s.highlight if s.highlight }}">
+            <span class="step-ico" aria-hidden="true"><span class="ico ico-k-{{ s.kind }}"></span></span>
+            <div class="step-body">
+              <div class="trace-head"><strong>{{ tool_label(s.tool, lang) }}</strong>
+                {% if s.target %}<span class="target" dir="auto">{{ s.target }}</span>{% endif %}
+                {%- if s.highlight == 'rejection' %} <span class="hl hl-rejection">↩ {{ t('hl_rejection', lang) }}</span>
+                {%- elif s.highlight == 'refused' %} <span class="hl hl-refused">⛔ {{ t('hl_refused', lang) }}</span>
+                {%- elif s.highlight == 'journal_open' %} <span class="hl hl-journal"><span class="ico ico-sheet" aria-hidden="true"></span> {{ t('hl_journal_open', lang, j=k.justified, n=k.bank_lines_in_scope) }}</span>{% endif %}
+                <span class="step-time num">{{ s.time }}</span></div>
+              {% if s.observation %}<p class="step-obs" dir="auto"><span class="sr-only">{{ t('observation', lang) }} : </span>{{ s.observation }}</p>{% endif %}
+              {% if s.rationale %}<p class="step-why"><span class="ico ico-info" aria-hidden="true"></span><span class="sr-only">{{ t('why', lang) }} : </span><em dir="auto">{{ s.rationale }}</em></p>{% endif %}
+            </div>
           </li>
           {% endfor %}
         </ol>

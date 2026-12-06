@@ -83,6 +83,8 @@ class Step:
     time: str
     highlight: str | None = None   # "refused" (the code said no) | "journal_open" (Excel gap still open)
                                    # | "rejection" (the agent took the firm's rejection reason into account)
+    kind: str = "check"            # icon family: read, understand, search, match, check, draft, security, rules, cost, decision
+    tone: str = "ok"               # card colour: ok (green), warn (amber), bad (red), info (blue), draft (gold), muted (grey)
 
 
 @dataclass
@@ -276,6 +278,47 @@ def _highlight(tool: str, observation: str | None) -> str | None:
     return None
 
 
+_KINDS = {
+    "read": {"read_documents", "read_journal", "list_documents", "list_bank_lines", "ingest", "extract_invoice"},
+    "understand": {"understand_request", "controle_periode", "reponse_sans_outil"},
+    "search": {"find_candidates"},
+    "match": {"link", "rapprochement_evident"},
+    "check": {"get_alerts", "check_journal", "resolve_versions", "classify_scope", "actions_ouvertes"},
+    "draft": {"propose_reminder", "propose_clarification", "propose_summary"},
+    "security": {"security_alert", "outil_refuse"},
+    "rules": {"complete_par_regle", "stub"},
+    "cost": {"cout_modele"},
+    "decision": REJECTION_TOOLS | {"confirm_version", "attente_cabinet", "version_a_confirmer"},
+}
+_TOOL_KIND = {tool: kind for kind, tools in _KINDS.items() for tool in tools}
+_BAD_OBS = re.compile(r"→\s*(missing|conflict)\b|\b(manquante?|écart de|injoignable|illisible|floue)\b", re.I)
+_WARN_OBS = re.compile(r"→\s*review\b|à vérifier|à préciser|ambigu|indisponible|attente", re.I)
+
+
+def _tone_kind(tool: str, observation: str | None, highlight: str | None) -> tuple[str, str]:
+    """Display only (A, premium trace): which icon and which colour a step gets. Read from the trace C wrote;
+    nothing is decided here. Red = the code blocked something or a real problem; amber = to look at; green = normal."""
+    kind = _TOOL_KIND.get(tool, "check")
+    obs = observation or ""
+    if highlight == "refused" or kind == "security":
+        return "bad", kind
+    if highlight == "rejection":
+        return "info", "decision"
+    if highlight == "journal_open":
+        return "warn", kind
+    if kind == "cost":
+        return "muted", kind
+    if kind == "draft":
+        return "draft", kind
+    if kind == "decision":
+        return "info", kind
+    if _BAD_OBS.search(obs):
+        return "bad", kind
+    if _WARN_OBS.search(obs):
+        return "warn", kind
+    return "ok", kind
+
+
 def _photo_entries(view: CaseView, fbd: dict[int, dict[str, FieldOut]]) -> list[PhotoEntry]:
     out = []
     # B (v1.9): « photo à saisir par le cabinet » on the case = the photo may have no field at all yet
@@ -373,6 +416,8 @@ def build_review(view: CaseView, line_id: int | None, doc_id: int | None,
         steps.setdefault(s.revision, []).append(Step(
             s.step_no, s.revision, s.tool, _target(inp if isinstance(inp, dict) else {}, docs, lines),
             s.output_summary, s.rationale, _local(s.created_at).strftime("%H:%M:%S"), _highlight(s.tool, s.output_summary)))
+        st = steps[s.revision][-1]
+        st.tone, st.kind = _tone_kind(st.tool, st.observation, st.highlight)
 
     journal_line = journal_payable = None
     if selected_journal and selected_journal.bank_line_id in lines:
