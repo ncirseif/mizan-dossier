@@ -529,6 +529,20 @@
         <dt>{{ t('t_stamp', lang) }}</dt><dd class="amount">{{ view.totals.display.total_stamp }}</dd>
         <dt class="total">{{ t('t_paid', lang) }}</dt><dd class="amount total">{{ view.totals.display.total_payable }} TND</dd>
       </dl>
+      {% if view.totals.total_payable == 0 %}
+      <p class="totals-why small"><span class="ico ico-info" aria-hidden="true"></span>
+        {{ t('tot_zero_no_bank' if r.no_bank else 'tot_zero_none', lang) }}</p>
+      {% endif %}
+      {% if r.uncounted %}
+      <div class="uncounted">
+        <h3>{{ t('unc_title', lang, n=r.uncounted|length) }}</h3>
+        <ul>{% for u in r.uncounted %}
+          <li><a href="?doc={{ u.doc_id }}#proof"><strong dir="auto">{{ u.number or u.name }}</strong></a>
+            {% if u.amount %}<span class="num">{{ u.amount }} TND</span>{% endif %}
+            <span class="small muted">· {{ t(u.reason, lang) }}</span></li>{% endfor %}
+        </ul>
+      </div>
+      {% endif %}
     </section>
 
     <section class="card">

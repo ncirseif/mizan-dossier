@@ -964,3 +964,20 @@ def test_received_document_opens_its_proof_even_without_a_debit(clients, db, see
     db.commit()
     html = expert.get(f"/cabinet/cases/{case.id}?doc={doc.id}").text      # no debit: the document alone
     assert "Pièce consultée seule" in html and "Calculs (faits par le code" in html
+
+
+def test_totals_explain_a_zero_and_list_invoices_not_counted(clients, db, seeded):
+    from app.dossiers import service
+    from tests.agent.test_agent_scenario import DEMO
+    expert = clients["expert"][0]
+    case = build_demo_case(db, seeded["users"]["sami"])            # 1/3: A-103 has a 100,000 gap
+    html = expert.get(f"/cabinet/cases/{case.id}").text
+    box = html[html.index('class="uncounted"'):]
+    assert "Pièces reçues non comptées" in box and "A-103" in box and "écart à régler" in box
+    assert "A-101" not in box[:box.index("</div>")]                  # justified: it is in the totals
+    sami = seeded["users"]["sami"]
+    alone = service.create_case(db, sami, "Ma facture", period="2026-11", lang="fr")
+    service.add_document(db, sami, alone, "Facture_A-101_Atlas.pdf",
+                         (DEMO / "01-depart" / "Facture_A-101_Atlas.pdf").read_bytes())
+    html = expert.get(f"/cabinet/cases/{alone.id}").text
+    assert "car le relevé bancaire n&#39;a pas été reçu" in html and "Pièces reçues non comptées (1)" in html

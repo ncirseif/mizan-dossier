@@ -104,6 +104,16 @@ class Change:
 
 
 @dataclass
+class Uncounted:
+    """An invoice received but NOT in the official totals (display only; totals stay B's calculation)."""
+    doc_id: int
+    name: str
+    number: str | None
+    amount: str | None       # net payable (or TTC) as read on the invoice
+    reason: str              # i18n key: unc_period | unc_gap | unc_no_debit | unc_no_values
+
+
+@dataclass
 class Review:
     rows: list[Row]
     out_of_scope: list[Row]
@@ -128,6 +138,8 @@ class Review:
     journal_line: BankLineOut | None = None      # bank debit the selected journal line is compared with (F9)
     journal_payable: FieldOut | None = None      # net payable read on the invoice of that debit
     rules_completed: bool = False                # last run finished by the firm's rules while the model answered
+    uncounted: list[Uncounted] = field(default_factory=list)   # invoices received, not in the totals, and why
+    no_bank: bool = False                        # no bank statement received yet
 
 
 def _fields_by_doc(view: CaseView) -> dict[int, dict[str, FieldOut]]:
@@ -450,6 +462,24 @@ def _current_run(steps: list[Step]) -> list[Step]:
     return steps[starts[-1]:] if starts else steps
 
 
+def _uncounted(view: CaseView, fbd: dict[int, dict[str, FieldOut]], link_by_doc: dict) -> list[Uncounted]:
+    out_of_period = {c.document_id for c in view.checks if c.code == "INVOICE_DATE_IN_PERIOD" and not c.ok}
+    out = []
+    for d in view.documents:
+        if d.family != "invoice" or d.status != DocStatus.ACTIVE:
+            continue
+        lk = link_by_doc.get(d.id)
+        if lk is not None and lk.status == "justified":
+            continue
+        fm = fbd.get(d.id, {})
+        pay = next((fm[n] for n in ("amount_payable", "total_ttc") if fm.get(n) and fm[n].value_display), None)
+        num = fm["invoice_number"].value_text if fm.get("invoice_number") else None
+        reason = ("unc_period" if d.id in out_of_period else "unc_no_values" if pay is None
+                  else "unc_gap" if lk is not None else "unc_no_debit")
+        out.append(Uncounted(d.id, d.original_name, num, pay.value_display if pay else None, reason))
+    return out
+
+
 def build_review(view: CaseView, line_id: int | None, doc_id: int | None,
                  journal_id: int | None = None) -> Review:
     docs = {d.id: d for d in view.documents}
@@ -534,7 +564,8 @@ def build_review(view: CaseView, line_id: int | None, doc_id: int | None,
                   journal_unmatched=journal_unmatched, selected_journal=selected_journal,
                   journal_history=_journal_history(selected_journal, journal_by_id) if selected_journal else [],
                   photo_entries=_photo_entries(view, fbd), changes=_changes(pending, stale + history),
-                  journal_line=journal_line, journal_payable=journal_payable, rules_completed=rules_completed)
+                  journal_line=journal_line, journal_payable=journal_payable, rules_completed=rules_completed,
+                  uncounted=_uncounted(view, fbd, link_by_doc), no_bank=not view.bank_lines)
 
 
 def client_doc_state(d: DocumentOut) -> str:

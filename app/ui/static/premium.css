@@ -409,3 +409,13 @@ html.big .giant { font-size: 5.4rem; }
 .step-more .step-obs { font-size: .8rem; color: var(--ink-3); }
 .ico-upload { --i: url(/static/icons/upload.svg); } .ico-file { --i: url(/static/icons/file.svg); }
 .ico-compare { --i: url(/static/icons/compare.svg); } .ico-hand { --i: url(/static/icons/hand.svg); }
+
+/* totals: say why it is 0, and list what was received but not counted */
+.totals-why { display: flex; gap: .4rem; align-items: flex-start; margin: .6rem 0 0; color: var(--ink-3); }
+.totals-why .ico { width: .95rem; height: .95rem; margin-top: .15rem; flex: none; }
+.uncounted { margin-top: .8rem; padding: .7rem .8rem; border: 1px dashed var(--warn-line); border-radius: 10px; background: var(--warn-bg); }
+.uncounted h3 { margin: 0 0 .35rem; font-size: .85rem; color: var(--warn); }
+.uncounted ul { list-style: none; margin: 0; padding: 0; }
+.uncounted li { margin: .2rem 0; display: flex; flex-wrap: wrap; gap: .2rem .5rem; align-items: baseline; }
+.uncounted a { text-decoration: none; color: var(--ink); }
+.uncounted a:hover strong { text-decoration: underline; }
