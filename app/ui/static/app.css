@@ -496,3 +496,103 @@ table.match .docname { overflow-wrap: normal; word-break: normal; }   /* breaks 
 @media (min-width: 701px) { .card > table { display: table; width: 100%; } }   /* full width; on phones it scrolls in place */
 .login-split { margin-inline: 0; max-width: none; }   /* starts on the same edge as the brand in the bar above */
 @media (max-width: 700px) { .guest-main { padding-inline: var(--s4); } }   /* same edge as the bar's brand */
+
+/* ======================================================================================
+   Dossier page: one reading column.
+   Header → compact summary → reconciliation table (full width) → its evidence directly below (full width)
+   → photo/version forms → decision → totals → documents → agent activity.
+   The only two columns: invoice fields beside the source document, on wide screens, without A+.
+   ====================================================================================== */
+
+/* Header: primary action first, secondary actions grouped, the export reason right under them */
+.page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); max-width: 54rem; }
+.action-group { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.page-actions .export-block { flex-basis: 100%; margin: 0; text-align: end; color: var(--bad, #b42318); font-weight: 600; }
+@media (max-width: 1023px) { .page-actions .export-block { text-align: start; } }
+
+/* Compact summary: count first, then exceptions, journal, revision, validation state; wraps at any text size */
+.scoreboard { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s5);
+  padding: 0 0 var(--s4); margin: 0 0 var(--s4); background: none; border: 0; border-bottom: 1px solid var(--hair); border-radius: 0; }
+.scoreboard .score { display: flex; flex-direction: column; gap: .3rem; }
+.scoreboard .headline { gap: .1rem .45rem; align-items: baseline; }
+.scoreboard .giant, html.big .scoreboard .giant { font-size: 2rem; letter-spacing: -.02em; line-height: 1.1; }
+.scoreboard .headline-text { font-size: 1.05rem; }
+.scoreboard .score-meter { max-width: 100%; width: 100%; height: .35rem; margin: 0; }
+.scoreboard .score-facts { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3);
+  padding-inline-start: var(--s5); border-inline-start: 1px solid var(--hair); }
+.scoreboard .kpis { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.scoreboard .hero-side { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); text-align: start; }
+.scoreboard .hero-side p { margin: 0; }
+@media (max-width: 700px) {
+  .scoreboard .score-facts { padding-inline-start: 0; border-inline-start: 0; }
+  .scoreboard .giant { font-size: 1.75rem; }
+}
+
+/* Workspace: one column; the table spans it, the evidence starts right under it */
+.review-grid { display: block; margin: 0; }
+.recon, .evidence { background: none; border: 0; border-radius: 0; box-shadow: none; padding: 0; min-width: 0; }
+.recon table.match { width: 100%; }
+.recon table th:first-child, .recon table td:first-child { padding-inline-start: 0; }
+.recon table.match tr.selected td:first-child, .recon table.match tr[aria-current] td:first-child { padding-inline-start: .6rem; }
+.recon table.match td .reason { max-width: 34rem; }
+.evidence { margin-top: var(--s5); padding-top: var(--s5); border-top: 1px solid var(--hair); }
+.review-grid > .card { margin-top: var(--section-gap); }
+
+/* Evidence header: which payment and which document, together */
+.proof-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); margin-bottom: var(--s4); }
+.proof-head > h2 { flex-basis: 100%; margin: 0; }
+.proof-head > p { margin: 0; }
+.proof-line { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .6rem; font-size: 1.05rem; }
+.proof-doc { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .45rem; }
+.proof-doc .docname { overflow-wrap: anywhere; }
+.proof-doc .ico { width: 1rem; height: 1rem; }
+.evidence h3 { margin: var(--s5) 0 var(--s2); }
+.evidence .jproof { max-width: 60rem; }
+
+/* Calculations: one compact row each — check name | formula with values; the ✓/≠ mark stays in front */
+.evidence .calcs { border-top: 1px solid var(--hair); }
+.evidence .calc-line { display: grid; grid-template-columns: minmax(11rem, 17rem) minmax(0, 1fr); gap: .15rem var(--s4); align-items: baseline;
+  margin: 0; padding: .55rem .75rem; border: 0; border-bottom: 1px solid var(--hair); border-inline-start: 3px solid; border-radius: 0; box-shadow: none; }
+.evidence .calc-line.calc-ok { border-inline-start-color: var(--ok, #1f7a4d); background: transparent; }
+.evidence .calc-line.calc-bad { border-inline-start-color: var(--bad, #b42318); background: rgba(180, 35, 24, .05); }
+.evidence .calc-line > .equation:first-child { grid-column: 1 / -1; }
+.evidence .calc-line > .small { grid-column: 2; }
+.evidence .calc-label { font-weight: 600; }
+.evidence .calc-ok .calc-label { color: var(--ok, #1f7a4d); }
+.evidence .calc-bad .calc-label { color: var(--bad, #b42318); }
+.evidence .equation { font-size: 1rem; }
+
+/* Invoice fields beside the source document — only where both stay readable */
+.evidence-split { display: block; }
+.ev-doc .preview-frame { height: 78vh; }
+@media (min-width: 1280px) {
+  html:not(.big) .evidence-split.has-doc { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: var(--s6); align-items: start; }
+  html:not(.big) .evidence-split.has-doc > .ev-fields > h3:first-child { margin-top: var(--s2); }
+  html:not(.big) .evidence-split.has-doc > .ev-doc { position: sticky; top: var(--s4); }
+  html:not(.big) .evidence-split.has-doc .preview-frame, html:not(.big) .evidence-split.has-doc .preview-img { margin-top: var(--s2); }
+}
+.ev-fields .field dd { min-width: 0; }
+
+/* Decision, then totals and documents: a vertical flow with no boxes inside boxes */
+.decide-grid { display: block; }
+#proposal .proposal { border: 0; border-inline-start: 3px solid var(--gold, #b88a3b); border-radius: 0; background: none; box-shadow: none;
+  padding: var(--s1) 0 var(--s1) var(--s5); padding-inline: var(--s5) 0; }
+#proposal .proposal.stale { border-inline-start-color: var(--bad, #b42318); }
+#proposal .proposal + .proposal { margin-top: var(--s5); }
+#proposal .pmeta { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s6); max-width: 52rem; }
+#proposal form, #proposal .changes, #proposal .mail, #proposal .stale-banner, #proposal .proposal > p { max-width: 48rem; }
+#proposal textarea { min-height: 14rem; }
+#proposal .mail { box-shadow: none; }
+.decide-grid > .side-col { margin-top: var(--section-gap); padding-top: var(--section-gap); border-top: 1px solid var(--hair); }
+.decide-grid > .side-col > .card { background: none; border: 0; border-radius: 0; box-shadow: none; padding: 0; }
+.decide-grid > .side-col > .card + .card { margin-top: var(--section-gap); padding-top: var(--section-gap); border-top: 1px solid var(--hair); }
+.decide-grid .totals { max-width: 30rem; }
+.decide-grid .doclist { max-width: 60rem; }
+
+@media (max-width: 700px) {
+  .evidence .calc-line { grid-template-columns: minmax(0, 1fr); }
+  .evidence .calc-line > .small { grid-column: 1; }
+  #proposal .proposal { padding-inline-start: var(--s3); }
+  .ev-doc .preview-frame { height: 60vh; }
+}
+@media (max-width: 700px) { .evidence .field { grid-template-columns: minmax(0, 1fr); } }

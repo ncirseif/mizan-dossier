@@ -31,11 +31,14 @@
   </div>
   <div class="page-actions">
     {% if r.pending %}<a class="btn btn-primary" href="#proposal"><span class="ico ico-hand" aria-hidden="true"></span> {{ t('go_proposal', lang) }} ↓</a>{% endif %}
+    <div class="action-group">
     <form method="post" action="/cabinet/cases/{{ c.id }}/analyze"><input type="hidden" name="csrf_token" value="{{ csrf }}">
       <button class="btn btn-ghost" type="submit" {{ 'disabled' if c.status == 'analyzing' }}>↻ {{ t('analyze', lang) }}</button></form>
     <form method="post" action="/cabinet/cases/{{ c.id }}/export"><input type="hidden" name="csrf_token" value="{{ csrf }}">
       <button class="btn btn-ghost" type="submit" {{ 'disabled' if k.justified == 0 or export_block }}>⇩ {{ t('export', lang) }}</button></form>
     <a class="btn btn-ghost" href="/cabinet/cases/{{ c.id }}/audit"><span class="ico ico-lock" aria-hidden="true"></span> {{ t('audit', lang) }}</a>
+    </div>
+    {% if export_block %}<p class="small export-block" role="note">⊘ {{ export_block }}</p>{% endif %}
   </div>
 </header>
 
@@ -145,13 +148,11 @@
       <button class="btn btn-primary" type="submit">{{ t('collect_ask_now', lang) }}</button></form>
   </div>
   {% endif %}
-  {% if export_block %}<p class="small export-block" role="note">⊘ {{ export_block }}</p>{% endif %}
 </div>
 
-<!-- ===== Workspace: the reconciliation table with the evidence beside it ===== -->
+<!-- ===== Workspace: the reconciliation table across the page, its evidence directly below ===== -->
 <div class="review-grid">
-  <div class="stack">
-    <section class="card" aria-labelledby="t-bank">
+    <section class="recon" aria-labelledby="t-bank">
       <h2 id="t-bank">{{ t('bank', lang) }} · {{ t('journal', lang) }} · {{ t('document', lang) }} · {{ t('result', lang) }}</h2>
       <div class="table-wrap">
       <table class="match">
@@ -200,6 +201,146 @@
         {% endif %}
       </table>
       </div>
+    </section>
+
+    <!-- ===== Evidence for the selected payment ===== -->
+    <section class="evidence" id="proof" aria-labelledby="t-proof">
+      <div class="proof-head">
+      <h2 id="t-proof">{{ t('proof', lang) }}</h2>
+      {% if sel %}
+        <p class="proof-line"><span class="num">{{ sel.line.op_date.strftime('%d/%m/%Y') if sel.line.op_date else '' }}</span>
+          <span class="mono">{{ sel.line.label }}</span> <strong class="num">{{ sel.line.amount_display }} TND</strong>
+          {% if sel.link %}{{ lk_badge(sel.link.status) }}{% endif %}</p>
+      {% elif r.selected_doc %}
+        <p class="state state-warn small" role="status">{{ t('doc_without_debit', lang) }}</p>
+      {% endif %}
+      {% set d = r.selected_doc %}
+      {% if d %}
+        <p class="proof-doc"><span class="ico ico-paperclip" aria-hidden="true"></span> <strong class="docname">{{ d.original_name }}</strong>
+          {% if d.status != 'active' %}<span class="badge b-warn">{{ t(client_doc_state(d), lang) }}</span>{% endif %}
+          · <a href="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview" target="_blank" rel="noopener">{{ t('open_doc', lang) }} ↗</a>
+          {%- for v in r.versions if d.id in (v.old.id, v.new.id) %} · <a href="#version-{{ v.new.id }}">⇄ {{ t('version_see', lang) }}</a>{% endfor %}</p>
+      {% endif %}
+      </div>
+      {% set j = r.selected_journal %}
+      {% if j %}
+      <div class="jproof {{ 'jproof-bad' if j.status in ('conflict', 'duplicate', 'review') }}" id="journal-proof">
+        <h3><span class="ico ico-sheet" aria-hidden="true"></span> {{ t('journal_proof', lang) }} {{ j_badge(j.status) }}</h3>
+        <p class="jloc"><strong dir="auto">{{ j.sheet or '?' }}</strong> · {{ t('cell', lang) }} <strong class="mono" dir="ltr">{{ j.cell or '?' }}</strong>
+          <span class="small muted">({{ t('row', lang) }} <span class="num">{{ j.row_index }}</span>)</span></p>
+        <dl class="fields">
+          <div class="field"><dt>{{ t('value_read', lang) }}</dt>
+            <dd><span class="proof mono" dir="ltr">« {{ j.raw_amount if j.raw_amount is not none else '—' }} »</span>
+              → <strong class="amount num">{{ j.amount_display or t('q_unreadable', lang) }}</strong> <span class="small">{{ j.currency }}</span></dd></div>
+          <div class="field"><dt>{{ t('f_supplier_name', lang) }}</dt><dd dir="auto">{{ j.supplier or '—' }}{% if j.reference %} · <span class="mono">{{ j.reference }}</span>{% endif %}</dd></div>
+          {% if j.op_date %}<div class="field"><dt>{{ t('date', lang) }}</dt><dd class="num">{{ j.op_date.strftime('%d/%m/%Y') }}</dd></div>{% endif %}
+        </dl>
+        {% if r.journal_line %}{% set jb = r.journal_line %}{% set jp = r.journal_payable %}
+        <h3>{{ t('jcalc_title', lang) }}</h3>
+        <ul class="calcs"><li class="calc-line {{ 'calc-bad' if j.status in ('conflict', 'duplicate', 'review') else 'calc-ok' }}">
+          <span class="equation equation-words num">{{ t('jcalc_journal', lang) }} <span dir="ltr">{{ j.cell or '' }}</span> <bdi>{{ j.amount_display or j.raw_amount or '?' }}</bdi>
+            {{ '=' if j.status == 'ok' else '≠' }} {{ t('jcalc_debit', lang) }} <bdi>{{ jb.amount_display }}</bdi>
+            {%- if jp %} · {{ t('jcalc_payable', lang) }} <bdi>{{ jp.value_display or '—' }}</bdi>{% endif %}</span></li></ul>
+        {% endif %}
+        {% if j.message %}<p class="{{ 'jmsg-bad' if j.status in ('conflict', 'duplicate', 'review') else 'small' }}" dir="auto">{{ j.message }}</p>{% endif %}
+        {% if j.corrected_by %}<p class="small"><span class="badge b-info">✎ {{ t('src_manual', lang) }}</span> {{ j.corrected_by }} — « <span dir="auto">{{ j.correction_reason or '' }}</span> »</p>{% endif %}
+        {% if r.journal_history %}
+        <ul class="jhistory" aria-label="{{ t('journal_history', lang) }}">
+          {% for old in r.journal_history %}
+          <li><s class="amount num">{{ old.amount_display or old.raw_amount or '?' }}</s>
+            <span class="small muted">{{ old.sheet or '' }} · <span dir="ltr">{{ old.cell or '' }}</span> — {{ t('journal_replaced', lang) }}</span></li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        {% if j.active %}
+        <details class="correct jcorrect" {{ 'open' if j.status == 'conflict' }}>
+          <summary>✎ {{ t('journal_correct', lang) }}</summary>
+          <form method="post" action="/cabinet/cases/{{ c.id }}/journal/{{ j.id }}/correction">
+            <input type="hidden" name="csrf_token" value="{{ csrf }}">
+            <label for="ja{{ j.id }}">{{ t('new_amount', lang) }} (TND)</label>
+            <input id="ja{{ j.id }}" type="text" name="amount" inputmode="decimal" required dir="ltr" autocomplete="off">
+            <label for="jr{{ j.id }}">{{ t('correct_reason', lang) }}</label>
+            <input id="jr{{ j.id }}" type="text" name="reason" required minlength="3" autocomplete="off">
+            <p class="small muted">{{ t('journal_correct_note', lang) }}</p>
+            <div class="actions"><button class="btn" type="submit">{{ t('journal_correct', lang) }}</button></div>
+          </form>
+        </details>
+        {% else %}<p class="small muted">{{ t('journal_inactive', lang) }}</p>{% endif %}
+      </div>
+      {% endif %}
+      {% set d = r.selected_doc %}
+      {% if d %}
+
+        {% if r.calcs %}
+        <h3>{{ t('calc', lang) }}</h3>
+        <ul class="calcs">
+          {% for k2 in r.calcs %}
+          <li class="calc-line {{ 'calc-ok' if k2.ok else 'calc-bad' }}">
+            <span class="calc-label">{{ '✓' if k2.ok else '≠' }} {{ t('chk_' ~ k2.code, lang) }}</span>
+            {%- if k2.code == 'PAYABLE_EQUALS_DEBIT' %}
+            <span class="equation equation-words num">{{ t('payable', lang) }} <bdi>{{ k2.result }}</bdi> {{ '=' if k2.ok else '≠' }} {{ t('bank_debit', lang) }} <bdi>{{ k2.printed }}</bdi></span>
+            {%- else %}
+            <span class="equation num" dir="ltr">
+              {{- k2.terms|join(' ' ~ k2.op ~ ' ') }} = {{ k2.result }}{% if not k2.ok %} ≠ {{ k2.printed }} <small>({{ t('printed', lang) }})</small>{% endif -%}
+            </span>
+            {%- endif %}
+            {% if not k2.ok %}<span class="small">{{ k2.message }}</span>{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+
+        <div class="evidence-split {{ 'has-doc' if d.mime == 'application/pdf' or d.mime.startswith('image/') }}">
+        <div class="ev-fields">
+        {% if r.fields %}
+        <h3>{{ t('fields_read', lang) }}</h3>
+        <dl class="fields">
+          {% for f in r.fields %}
+          <div class="field q-{{ f.quality }}">
+            <dt>{{ t('f_' ~ f.name, lang) }}</dt>
+            <dd><span class="{{ 'amount' if f.value_millimes is not none }} num" dir="auto">{{ f.value_display or '—' }}</span>
+              {% if f.quality != 'confirmed' %}<span class="badge b-{{ 'bad' if f.quality == 'unreadable' else 'warn' }}">{{ t('q_' ~ f.quality, lang) }}</span>{% endif %}
+              {% if f.source == 'manual' %}<span class="badge b-info">✎ {{ t('src_manual', lang) }}</span>{% endif %}
+              <details class="correct"><summary class="small" title="{{ t('correct', lang) }}"><span aria-hidden="true">✎</span><span class="sr-only">{{ t('correct', lang) }} {{ t('f_' ~ f.name, lang) }}</span></summary>
+                <form method="post" action="/cabinet/cases/{{ c.id }}/fields/{{ f.id }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf }}">
+                  <label for="fv{{ f.id }}">{{ t('new_value', lang) }}</label><input id="fv{{ f.id }}" type="text" name="value" required value="{{ f.value_display or '' }}">
+                  <label for="fr{{ f.id }}">{{ t('correct_reason', lang) }}</label><input id="fr{{ f.id }}" type="text" name="reason" required>
+                  <div class="actions"><button class="btn btn-ghost" type="submit">{{ t('correct', lang) }}</button></div>
+                </form></details>
+              {% if f.quote %}<div class="proof" dir="auto">{{ t('page_abbr', lang) }}{{ f.page or '?' }} — « {{ f.quote }} »</div>{% endif %}
+            </dd>
+          </div>
+          {% endfor %}
+        </dl>
+        {% endif %}
+
+        {% if r.other_checks %}
+        <h3>{{ t('other_checks', lang) }}</h3>
+        <ul class="checks">{% for ch in r.other_checks %}
+          <li><span class="badge b-{{ 'ok' if ch.ok else 'bad' }}">{{ ch.code }}</span> <span class="small">{{ ch.message }}</span></li>{% endfor %}</ul>
+        {% endif %}
+
+        </div>
+        <div class="ev-doc">
+        {% if d.mime == 'application/pdf' %}
+          <iframe class="preview-frame" data-src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview#view=FitH" title="{{ d.original_name }}"></iframe><noscript><iframe class="preview-frame" src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview#view=FitH" title="{{ d.original_name }}"></iframe></noscript>
+        {% elif d.mime.startswith('image/') %}
+          <img class="preview-img" data-src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview" alt="{{ d.original_name }}"><noscript><img class="preview-img" src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview" alt="{{ d.original_name }}"></noscript>
+        </div>
+        </div>
+        {% endif %}
+      {% elif sel and sel.link and sel.link.status == 'review' %}
+        <p class="state state-warn">? <span dir="auto">{{ sel.link.reason }}</span></p>
+        {%- for v in r.versions if v.to_confirm and v.link and v.link.bank_line_id == sel.line.id %}
+        <p><a href="#version-{{ v.new.id }}">⇄ {{ t('version_see', lang) }}</a></p>{% endfor %}
+      {% elif sel and sel.link %}
+        <p class="state state-bad">∅ {{ t('no_doc_for_line', lang) }}</p>
+      {% elif sel %}
+        <p class="empty">{{ t('line_not_analyzed', lang) }}</p>
+      {% elif not j %}
+        <p class="empty">{{ t('proof_hint', lang) }}</p>
+      {% endif %}
     </section>
     <!-- ===== Photo the agent could not read: the firm types the 9 values once ===== -->
     {% for pe in r.photo_entries %}{% set d2 = pe.doc %}
@@ -280,140 +421,9 @@
         {{ t('cons_' ~ v.consequence, lang) }}</p>
     </section>
     {% endfor %}
-  </div>
-
-  <aside class="stack sticky" id="proof" aria-labelledby="t-proof">
-    <section class="card proof-card">
-      <h2 id="t-proof">{{ t('proof', lang) }}</h2>
-      {% if sel %}
-        <p class="proof-line"><span class="num">{{ sel.line.op_date.strftime('%d/%m/%Y') if sel.line.op_date else '' }}</span>
-          <span class="mono">{{ sel.line.label }}</span> <strong class="num">{{ sel.line.amount_display }} TND</strong>
-          {% if sel.link %}{{ lk_badge(sel.link.status) }}{% endif %}</p>
-      {% elif r.selected_doc %}
-        <p class="state state-warn small" role="status">{{ t('doc_without_debit', lang) }}</p>
-      {% endif %}
-      {% set j = r.selected_journal %}
-      {% if j %}
-      <div class="jproof {{ 'jproof-bad' if j.status in ('conflict', 'duplicate', 'review') }}" id="journal-proof">
-        <h3><span class="ico ico-sheet" aria-hidden="true"></span> {{ t('journal_proof', lang) }} {{ j_badge(j.status) }}</h3>
-        <p class="jloc"><strong dir="auto">{{ j.sheet or '?' }}</strong> · {{ t('cell', lang) }} <strong class="mono" dir="ltr">{{ j.cell or '?' }}</strong>
-          <span class="small muted">({{ t('row', lang) }} <span class="num">{{ j.row_index }}</span>)</span></p>
-        <dl class="fields">
-          <div class="field"><dt>{{ t('value_read', lang) }}</dt>
-            <dd><span class="proof mono" dir="ltr">« {{ j.raw_amount if j.raw_amount is not none else '—' }} »</span>
-              → <strong class="amount num">{{ j.amount_display or t('q_unreadable', lang) }}</strong> <span class="small">{{ j.currency }}</span></dd></div>
-          <div class="field"><dt>{{ t('f_supplier_name', lang) }}</dt><dd dir="auto">{{ j.supplier or '—' }}{% if j.reference %} · <span class="mono">{{ j.reference }}</span>{% endif %}</dd></div>
-          {% if j.op_date %}<div class="field"><dt>{{ t('date', lang) }}</dt><dd class="num">{{ j.op_date.strftime('%d/%m/%Y') }}</dd></div>{% endif %}
-        </dl>
-        {% if r.journal_line %}{% set jb = r.journal_line %}{% set jp = r.journal_payable %}
-        <h3>{{ t('jcalc_title', lang) }}</h3>
-        <ul class="calcs"><li class="calc-line {{ 'calc-bad' if j.status in ('conflict', 'duplicate', 'review') else 'calc-ok' }}">
-          <span class="equation equation-words num">{{ t('jcalc_journal', lang) }} <span dir="ltr">{{ j.cell or '' }}</span> <bdi>{{ j.amount_display or j.raw_amount or '?' }}</bdi>
-            {{ '=' if j.status == 'ok' else '≠' }} {{ t('jcalc_debit', lang) }} <bdi>{{ jb.amount_display }}</bdi>
-            {%- if jp %} · {{ t('jcalc_payable', lang) }} <bdi>{{ jp.value_display or '—' }}</bdi>{% endif %}</span></li></ul>
-        {% endif %}
-        {% if j.message %}<p class="{{ 'jmsg-bad' if j.status in ('conflict', 'duplicate', 'review') else 'small' }}" dir="auto">{{ j.message }}</p>{% endif %}
-        {% if j.corrected_by %}<p class="small"><span class="badge b-info">✎ {{ t('src_manual', lang) }}</span> {{ j.corrected_by }} — « <span dir="auto">{{ j.correction_reason or '' }}</span> »</p>{% endif %}
-        {% if r.journal_history %}
-        <ul class="jhistory" aria-label="{{ t('journal_history', lang) }}">
-          {% for old in r.journal_history %}
-          <li><s class="amount num">{{ old.amount_display or old.raw_amount or '?' }}</s>
-            <span class="small muted">{{ old.sheet or '' }} · <span dir="ltr">{{ old.cell or '' }}</span> — {{ t('journal_replaced', lang) }}</span></li>
-          {% endfor %}
-        </ul>
-        {% endif %}
-        {% if j.active %}
-        <details class="correct jcorrect" {{ 'open' if j.status == 'conflict' }}>
-          <summary>✎ {{ t('journal_correct', lang) }}</summary>
-          <form method="post" action="/cabinet/cases/{{ c.id }}/journal/{{ j.id }}/correction">
-            <input type="hidden" name="csrf_token" value="{{ csrf }}">
-            <label for="ja{{ j.id }}">{{ t('new_amount', lang) }} (TND)</label>
-            <input id="ja{{ j.id }}" type="text" name="amount" inputmode="decimal" required dir="ltr" autocomplete="off">
-            <label for="jr{{ j.id }}">{{ t('correct_reason', lang) }}</label>
-            <input id="jr{{ j.id }}" type="text" name="reason" required minlength="3" autocomplete="off">
-            <p class="small muted">{{ t('journal_correct_note', lang) }}</p>
-            <div class="actions"><button class="btn" type="submit">{{ t('journal_correct', lang) }}</button></div>
-          </form>
-        </details>
-        {% else %}<p class="small muted">{{ t('journal_inactive', lang) }}</p>{% endif %}
-      </div>
-      {% endif %}
-      {% set d = r.selected_doc %}
-      {% if d %}
-        <p class="small"><strong>{{ d.original_name }}</strong>
-          {% if d.status != 'active' %}<span class="badge b-warn">{{ t(client_doc_state(d), lang) }}</span>{% endif %}
-          · <a href="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview" target="_blank" rel="noopener">{{ t('open_doc', lang) }} ↗</a>
-          {%- for v in r.versions if d.id in (v.old.id, v.new.id) %} · <a href="#version-{{ v.new.id }}">⇄ {{ t('version_see', lang) }}</a>{% endfor %}</p>
-
-        {% if r.calcs %}
-        <h3>{{ t('calc', lang) }}</h3>
-        <ul class="calcs">
-          {% for k2 in r.calcs %}
-          <li class="calc-line {{ 'calc-ok' if k2.ok else 'calc-bad' }}">
-            <span class="calc-label">{{ '✓' if k2.ok else '≠' }} {{ t('chk_' ~ k2.code, lang) }}</span>
-            {%- if k2.code == 'PAYABLE_EQUALS_DEBIT' %}
-            <span class="equation equation-words num">{{ t('payable', lang) }} <bdi>{{ k2.result }}</bdi> {{ '=' if k2.ok else '≠' }} {{ t('bank_debit', lang) }} <bdi>{{ k2.printed }}</bdi></span>
-            {%- else %}
-            <span class="equation num" dir="ltr">
-              {{- k2.terms|join(' ' ~ k2.op ~ ' ') }} = {{ k2.result }}{% if not k2.ok %} ≠ {{ k2.printed }} <small>({{ t('printed', lang) }})</small>{% endif -%}
-            </span>
-            {%- endif %}
-            {% if not k2.ok %}<span class="small">{{ k2.message }}</span>{% endif %}
-          </li>
-          {% endfor %}
-        </ul>
-        {% endif %}
-
-        {% if r.fields %}
-        <h3>{{ t('fields_read', lang) }}</h3>
-        <dl class="fields">
-          {% for f in r.fields %}
-          <div class="field q-{{ f.quality }}">
-            <dt>{{ t('f_' ~ f.name, lang) }}</dt>
-            <dd><span class="{{ 'amount' if f.value_millimes is not none }} num" dir="auto">{{ f.value_display or '—' }}</span>
-              {% if f.quality != 'confirmed' %}<span class="badge b-{{ 'bad' if f.quality == 'unreadable' else 'warn' }}">{{ t('q_' ~ f.quality, lang) }}</span>{% endif %}
-              {% if f.source == 'manual' %}<span class="badge b-info">✎ {{ t('src_manual', lang) }}</span>{% endif %}
-              <details class="correct"><summary class="small" title="{{ t('correct', lang) }}"><span aria-hidden="true">✎</span><span class="sr-only">{{ t('correct', lang) }} {{ t('f_' ~ f.name, lang) }}</span></summary>
-                <form method="post" action="/cabinet/cases/{{ c.id }}/fields/{{ f.id }}">
-                  <input type="hidden" name="csrf_token" value="{{ csrf }}">
-                  <label for="fv{{ f.id }}">{{ t('new_value', lang) }}</label><input id="fv{{ f.id }}" type="text" name="value" required value="{{ f.value_display or '' }}">
-                  <label for="fr{{ f.id }}">{{ t('correct_reason', lang) }}</label><input id="fr{{ f.id }}" type="text" name="reason" required>
-                  <div class="actions"><button class="btn btn-ghost" type="submit">{{ t('correct', lang) }}</button></div>
-                </form></details>
-              {% if f.quote %}<div class="proof" dir="auto">{{ t('page_abbr', lang) }}{{ f.page or '?' }} — « {{ f.quote }} »</div>{% endif %}
-            </dd>
-          </div>
-          {% endfor %}
-        </dl>
-        {% endif %}
-
-        {% if r.other_checks %}
-        <h3>{{ t('other_checks', lang) }}</h3>
-        <ul class="checks">{% for ch in r.other_checks %}
-          <li><span class="badge b-{{ 'ok' if ch.ok else 'bad' }}">{{ ch.code }}</span> <span class="small">{{ ch.message }}</span></li>{% endfor %}</ul>
-        {% endif %}
-
-        {% if d.mime == 'application/pdf' %}
-          <iframe class="preview-frame" data-src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview#view=FitH" title="{{ d.original_name }}"></iframe><noscript><iframe class="preview-frame" src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview#view=FitH" title="{{ d.original_name }}"></iframe></noscript>
-        {% elif d.mime.startswith('image/') %}
-          <img class="preview-img" data-src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview" alt="{{ d.original_name }}"><noscript><img class="preview-img" src="/api/cases/{{ c.id }}/documents/{{ d.id }}/preview" alt="{{ d.original_name }}"></noscript>
-        {% endif %}
-      {% elif sel and sel.link and sel.link.status == 'review' %}
-        <p class="state state-warn">? <span dir="auto">{{ sel.link.reason }}</span></p>
-        {%- for v in r.versions if v.to_confirm and v.link and v.link.bank_line_id == sel.line.id %}
-        <p><a href="#version-{{ v.new.id }}">⇄ {{ t('version_see', lang) }}</a></p>{% endfor %}
-      {% elif sel and sel.link %}
-        <p class="state state-bad">∅ {{ t('no_doc_for_line', lang) }}</p>
-      {% elif sel %}
-        <p class="empty">{{ t('line_not_analyzed', lang) }}</p>
-      {% elif not j %}
-        <p class="empty">{{ t('proof_hint', lang) }}</p>
-      {% endif %}
-    </section>
-  </aside>
 </div>
 
-<!-- ===== Decision, with the totals and the file's documents beside it ===== -->
+<!-- ===== Decision, then the totals and the file's documents ===== -->
 <div class="decide-grid">
     <!-- ===== Proposal: the human decides ===== -->
     <section class="card" id="proposal" aria-labelledby="t-prop">
