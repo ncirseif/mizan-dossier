@@ -125,3 +125,22 @@ def test_security_page_and_tamper_simulation_leave_real_log_intact(seeded, make_
     r = c.post("/cabinet/security/simulate-tamper", data={"csrf_token": ce})
     assert r.status_code == 200 and "détecté" in r.text
     assert c.get("/api/audit/verify").json()["ok"] is True
+
+
+def test_back_button_after_logout_shows_no_case_page(make_client, seeded):
+    """After « Déconnexion », Back must not show a cached case page: pages are no-store, and the server
+    answers with the login page « session expirée »."""
+    import re as _re
+    from tests.conftest import login
+    c = make_client()
+    login(c, "expert")
+    page = c.get("/cabinet")
+    assert page.status_code == 200 and "no-store" in page.headers["cache-control"]
+    tok = _re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+    r = c.post("/logout", data={"csrf_token": tok}, follow_redirects=False)
+    assert r.headers["location"] == "/login?logout=1"
+    assert "Vous êtes déconnecté" in c.get("/login?logout=1").text
+    back = c.get("/cabinet", follow_redirects=False)                 # what Back now requests
+    assert back.status_code == 303 and back.headers["location"] == "/login?expired=1"
+    assert "Session expirée" in c.get("/login?expired=1").text
+    assert c.get("/static/mizan.css").headers.get("cache-control", "") != "no-store, private"

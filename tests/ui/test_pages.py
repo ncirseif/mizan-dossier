@@ -37,7 +37,7 @@ def test_login_page_public(clients):
 def test_anonymous_redirected_to_login(clients, path):
     c, _ = clients["anon"]
     r = c.get(path, follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/login"
+    assert r.status_code == 303 and r.headers["location"] == "/login?expired=1"   # login page says why
 
 
 def test_client_home_roles(clients):

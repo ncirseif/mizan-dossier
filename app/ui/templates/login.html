@@ -5,7 +5,9 @@
   <h1 class="card-title">{{ t('login', lang) }}</h1>
   <p class="muted">{{ t('app_tagline', lang) }}</p>
   {% if error == 'locked' %}<div class="flash error">{{ t('login_locked', lang) }}</div>
-  {% elif error %}<div class="flash error">{{ t('login_error', lang) }}</div>{% endif %}
+  {% elif error %}<div class="flash error">{{ t('login_error', lang) }}</div>
+  {% elif info == 'logout' %}<div class="flash ok" role="status">{{ t('login_logged_out', lang) }}</div>
+  {% elif info == 'expired' %}<div class="flash stale" role="status">{{ t('login_expired', lang) }}</div>{% endif %}
   <form method="post" action="/login" autocomplete="off">
     <input type="hidden" name="csrf_token" value="{{ csrf }}">
     <label for="u">{{ t('username', lang) }}</label>

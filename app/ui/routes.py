@@ -80,8 +80,8 @@ def flash(request: Request, kind: str, text: str, **where) -> None:
 
 
 def need(user: User | None, role: str | None = None) -> User:
-    if user is None:
-        raise HTTPException(status_code=303, headers={"Location": "/login"})
+    if user is None:   # logged out, session expired, or never logged in: say it on the login page
+        raise HTTPException(status_code=303, headers={"Location": "/login?expired=1"})
     if role and user.role != role:
         raise HTTPException(status_code=403, detail="Accès refusé")
     return user
@@ -97,7 +97,9 @@ def home(user: User | None = Depends(current_user_optional)):
 
 @router.get("/login", response_class=HTMLResponse, include_in_schema=False)
 def login_page(request: Request, user: User | None = Depends(current_user_optional)):
-    return render(request, "login.html", None, error=request.query_params.get("error"))
+    return render(request, "login.html", None, error=request.query_params.get("error"),
+                  info="logout" if request.query_params.get("logout") else
+                       "expired" if request.query_params.get("expired") else None)
 
 
 # ---- Client portal ----------------------------------------------------------------------

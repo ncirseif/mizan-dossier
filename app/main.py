@@ -64,6 +64,11 @@ async def security_headers(request: Request, call_next):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
     resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    if not request.url.path.startswith("/static/") and             resp.headers.get("content-type", "").startswith(("text/html", "application/json")):
+        # pages and API answers carry case data: never kept by the browser. After « Déconnexion », the Back
+        # button asks the server again -> no session -> login page « session expirée », not a cached case page.
+        resp.headers["Cache-Control"] = "no-store, private"
+        resp.headers["Pragma"] = "no-cache"
     if not request.url.path.startswith("/api/docs") and request.url.path != "/openapi.json":
         resp.headers.setdefault(
             "Content-Security-Policy",

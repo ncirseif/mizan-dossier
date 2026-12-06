@@ -48,7 +48,7 @@ def logout(request: Request, db: Session = Depends(get_db)):
         log_event(db, actor=f"user:{uid}", action="auth.logout")
         db.commit()
     request.session.clear()
-    return RedirectResponse("/login", status_code=303)
+    return RedirectResponse("/login?logout=1", status_code=303)
 
 
 @router.get("/api/me")
