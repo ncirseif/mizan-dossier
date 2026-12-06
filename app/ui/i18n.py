@@ -482,6 +482,11 @@ _T: dict[str, tuple[str, str, str]] = {
     "jcalc_journal": ("Journal", "Journal", "الدفتر"),
     "jcalc_debit": ("Débit banque", "Bank debit", "الدفع البنكي"),
     "jcalc_payable": ("Net à payer (facture)", "Net payable (invoice)", "الصافي للدفع (الفاتورة)"),
+    "doc_without_debit": ("Pièce consultée seule : aucun débit bancaire n'y est rapproché pour l'instant. "
+                          "Les valeurs et calculs ci-dessous viennent de la pièce.",
+                          "Document viewed on its own: no bank debit is matched to it yet. The values and calculations "
+                          "below come from the document.",
+                          "وثيقة معروضة وحدها: لا توجد عملية خصم بنكي مطابقة لها حاليا. القيم والحسابات أدناه من الوثيقة."),
     "see_proof": ("Voir la preuve et le calcul", "See the proof and the calculation", "عرض الدليل والحساب"),
     "tool_attente_cabinet": ("En attente d'une action du cabinet (rien n'est demandé au client)",
                              "Waiting for the firm (nothing is asked of the client)",

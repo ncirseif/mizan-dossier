@@ -945,3 +945,22 @@ def test_client_export_link_only_when_b_allows_it(clients, db, seeded, monkeypat
     assert seen == ["client"] and "Export comptable" in page and "export_dossier.csv" in page
     assert f'href="/api/cases/{case.id}/exports/{exp.id}">CSV</a>' in page
     assert f'href="/api/cases/{case.id}/exports/{exp.id}?format=xlsx">Excel</a>' in page
+
+
+def test_received_document_opens_its_proof_even_without_a_debit(clients, db, seeded):
+    from app.core.models import Document
+    from sqlalchemy import select
+    case = build_demo_case(db, seeded["users"]["sami"])
+    doc = db.execute(select(Document).where(Document.case_id == case.id,
+                                            Document.original_name.like("Facture_A-101%"))).scalars().first()
+    expert = clients["expert"][0]
+    page = expert.get(f"/cabinet/cases/{case.id}").text
+    assert f'href="?doc={doc.id}#proof"' in page and "Voir la preuve et le calcul →" in page
+    html = expert.get(f"/cabinet/cases/{case.id}?doc={doc.id}").text      # linked: opens on its debit
+    assert "Pièce consultée seule" not in html and "VIR ATLAS ATEL" in html[html.index('id="proof"'):]
+    from app.core.models import Link
+    from sqlalchemy import delete
+    db.execute(delete(Link).where(Link.case_id == case.id, Link.document_id == doc.id))
+    db.commit()
+    html = expert.get(f"/cabinet/cases/{case.id}?doc={doc.id}").text      # no debit: the document alone
+    assert "Pièce consultée seule" in html and "Calculs (faits par le code" in html

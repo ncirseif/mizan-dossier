@@ -375,3 +375,11 @@ html.big .giant { font-size: 5.4rem; }
 [dir=rtl] .trace.steps li.step.tone-bad { background: linear-gradient(270deg, #fff1ef, #fff 60%); }
 [dir=rtl] .trace.steps li.step.tone-info { background: linear-gradient(270deg, #eff5ff, #fff 55%); }
 [dir=rtl] .trace.steps li.step.tone-draft { background: linear-gradient(270deg, #fcf5e6, #fff 55%); }
+
+/* received documents: each one is visibly a link to its proof (values read + calculations) */
+.doclist a.doc-open { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .6rem; text-decoration: none; }
+.doclist a.doc-open .doc-name { color: var(--ink); font-weight: 600; }
+.doclist a.doc-open .doc-go { font-size: .78rem; font-weight: 600; color: var(--info); white-space: nowrap; }
+.doclist a.doc-open:hover .doc-name, .doclist a.doc-open:focus-visible .doc-name { text-decoration: underline; }
+.doclist li:hover { background: var(--bg-2); border-radius: 8px; }
+.doclist li.current { background: var(--info-bg); border-radius: 8px; }

@@ -22,6 +22,7 @@ from app.dossiers import checks
 @dataclass
 class Item:
     kind: str                     # missing | conflict | review | unreadable | journal_conflict | journal_duplicate | journal_review
+                                  # | no_bank (no bank statement received: nothing can be justified yet)
     date: str = ""
     label: str = ""
     debit: int | None = None
@@ -181,6 +182,10 @@ def build_facts(db: Session, case: Case, review_candidates: dict[int, list[str]]
     dates: set[str] = set()
     justified = 0
     lines = {b.id: b for b in db.execute(select(BankLine).where(BankLine.case_id == case.id)).scalars()}
+    if not lines:
+        # no bank statement: no payment can be justified, so the case can never be « complete » -> the only
+        # proposal the code allows is a reminder asking for the statement (never a summary on 0 debit)
+        items.append(Item("no_bank", reason="aucun relevé bancaire reçu pour la période"))
     for b in lines.values():
         allowed.add(b.amount_millimes)
         if b.op_date:
@@ -316,6 +321,10 @@ def facts_text(f: Facts) -> str:
                 f"journal {format_tnd(it.journal_amount)} TND" if it.journal_amount is not None else "montant illisible")
                 + (f", débit du {it.date} « {it.label} » {format_tnd(it.debit)} TND" if it.debit is not None else "")
                 + (f", écart {format_tnd(abs(it.diff))} TND" if it.diff else "") + ". Demander le journal corrigé.")
+        elif it.kind == "no_bank":
+            out.append("- RELEVÉ BANCAIRE MANQUANT : aucun relevé reçu pour la période ; sans relevé, aucun paiement "
+                       "ne peut être justifié. Demander le relevé bancaire (fichier CSV de la banque). "
+                       "Ne citer aucun montant.")
         elif it.kind == "missing":
             out.append(f"- MANQUANTE : débit du {it.date} « {it.label} » {format_tnd(it.debit)} TND, aucune facture.")
         elif it.kind == "unreadable":
@@ -431,8 +440,8 @@ def subject_for(kind: str, f: Facts) -> str:
     if f.journal_only:
         return _t(L, "Journal des achats à corriger", "Purchase journal to correct", "دفتر المشتريات يحتاج تصحيحا") + suffix
     kinds = {it.kind for it in f.client_items}
-    missing = bool(kinds & {"missing", "review"})
-    gaps = bool(kinds - {"missing", "review"})
+    missing = bool(kinds & {"missing", "review", "no_bank"})
+    gaps = bool(kinds - {"missing", "review", "no_bank"})
     if missing and gaps:
         s = _t(L, "Pièces manquantes et écarts", "Missing documents and differences", "وثائق ناقصة وفوارق")
     elif missing:
@@ -476,7 +485,14 @@ def verify_intro(f: Facts, subject: str, intro: str, kind: str = "reminder") -> 
     cab = cabinet_mention(f, intro)
     if cab:
         problems.append(f"l'introduction parle d'une décision du cabinet ({cab}) : rien n'est demandé au client")
+    if any(it.kind == "no_bank" for it in f.items) and _BANK_ANALYSED.search(intro):
+        problems.append("l'introduction parle d'un relevé analysé ou d'un dossier complet alors qu'aucun relevé n'est reçu")
     return problems
+
+
+# no bank statement received: the intro must not claim it was analysed, nor that the file is complete
+_BANK_ANALYSED = re.compile(r"analys\w*\s+(de\s+)?(votre|vos|du|des)\s+relev|relev\w*\s+(bancaire\s+)?(analys|examin|vérifi)"
+                            r"|reviewed your (bank )?statement|\bcomplet|\bcomplete\b|مكتمل|بعد مراجعة كشف", re.I)
 
 
 _VERSION_WORDS = re.compile(r"\bversions?\b|rectifi|تصحيحي|نسخة", re.I)
@@ -521,6 +537,10 @@ def template_reminder(f: Facts, intro: str | None = None, subject: str | None = 
         default = _t(L, f"Après analyse de votre relevé bancaire {per}, nous avons besoin des éléments suivants :",
                      f"After reviewing your bank statement {per}, we need the following:",
                      f"بعد مراجعة كشف حسابكم البنكي {per}، نحتاج إلى ما يلي:")
+    if any(it.kind == "no_bank" for it in f.client_items):   # « après analyse de votre relevé » would be false
+        default = _t(L, f"Nous avons bien reçu vos pièces. Pour vérifier vos paiements {per}, il nous manque :",
+                     f"We have received your documents. To check your payments {per}, we still need:",
+                     f"وصلتنا وثائقكم. للتثبت من مدفوعاتكم {per}، ينقصنا ما يلي:")
     if f.intro_limit and not intro:   # the accountant asked for less text: shortest neutral intro
         default = _t(L, "Voici les points à régler :", "Here is what remains to be settled:", "إليكم النقاط المتبقية:")
     parts = _opening(L, intro, default)
@@ -553,6 +573,13 @@ def template_reminder(f: Facts, intro: str | None = None, subject: str | None = 
                                    + (f" ({it.reason[:120]})" if it.reason else "") + ". Merci de nous confirmer ou corriger.",
                                 f"- Purchase journal, {where} ({who}, {jam}): line to check. Please confirm or correct it.",
                                 f"- دفتر المشتريات، {where} ({who}، {jam}): سطر يحتاج تثبتا. يرجى التأكيد أو التصحيح."))
+        elif it.kind == "no_bank":
+            parts.append(_t(L, f"- Relevé bancaire {per} : merci de nous transmettre votre relevé (fichier CSV de votre "
+                               "banque). Sans lui, nous ne pouvons pas rapprocher vos factures de vos paiements.",
+                            f"- Bank statement {per}: please send us your statement (CSV file from your bank). Without it, "
+                            "we cannot match your invoices with your payments.",
+                            f"- كشف الحساب البنكي {per}: يرجى إرسال كشف حسابكم (ملف CSV من البنك). بدونه لا يمكننا "
+                            "مطابقة فواتيركم مع مدفوعاتكم."))
         elif it.kind == "missing":
             parts.append(_t(L, f"- Débit du {it.date} « {it.label} » de {amt} : merci de nous transmettre la facture correspondante.",
                             f"- Debit of {it.date} \"{it.label}\" for {amt}: please send us the matching invoice.",

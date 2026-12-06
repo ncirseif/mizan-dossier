@@ -383,6 +383,8 @@
         <p class="proof-line"><span class="num">{{ sel.line.op_date.strftime('%d/%m/%Y') if sel.line.op_date else '' }}</span>
           <span class="mono">{{ sel.line.label }}</span> <strong class="num">{{ sel.line.amount_display }} TND</strong>
           {% if sel.link %}{{ lk_badge(sel.link.status) }}{% endif %}</p>
+      {% elif r.selected_doc %}
+        <p class="state state-warn small" role="status">{{ t('doc_without_debit', lang) }}</p>
       {% endif %}
       {% set j = r.selected_journal %}
       {% if j %}
@@ -518,7 +520,8 @@
       <h2>{{ t('documents', lang) }}</h2>
       <ul class="doclist">
         {% for d2 in view.documents %}<li class="{{ 'current' if r.selected_doc and d2.id == r.selected_doc.id }}">
-          <a href="?doc={{ d2.id }}#proof">{{ d2.original_name }}</a> <span class="small muted">· {{ t('fam_' ~ d2.family, lang) }}</span>
+          <a class="doc-open" href="?doc={{ d2.id }}#proof"><span class="doc-name">{{ d2.original_name }}</span>
+            <span class="doc-go">{{ t('see_proof', lang) }} →</span></a> <span class="small muted">· {{ t('fam_' ~ d2.family, lang) }}</span>
           {% if d2.status != 'active' %}<br><span class="badge b-warn">{{ t(client_doc_state(d2), lang) }}</span>
             <span class="small muted">{{ d2.status_reason or '' }}</span>{% endif %}</li>
         {% else %}<li class="muted">—</li>{% endfor %}
