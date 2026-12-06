@@ -34,6 +34,24 @@ def test_old_prefix_still_accepted(db, seeded, monkeypatch):
     assert c.status == CaseStatus.WAITING_VALIDATION
 
 
+def test_model_down_with_an_earlier_draft_pending_says_so(db, seeded, monkeypatch):
+    """Recette 01:50: relaunch with the model unreachable while a draft of the same revision is pending -> the
+    draft stays (waiting_validation) but the reason says the model failed (UI shows « IA indisponible »)."""
+    from app.core.models import ProposalKind
+    case = new_case(db, seeded["users"]["sami"])
+    service.create_proposal(db, case, ProposalKind.REMINDER, "Relance", "Texte", revision=case.revision,
+                            created_by="agent")
+    db.commit()
+    err = "Modèle injoignable (http://127.0.0.1:9/v1) : vérifiez le réseau / Ollama — revue manuelle"
+    monkeypatch.setattr(agent_service, "run_analysis",
+                        lambda _db, cid, rev: AnalysisOutcome(case_id=cid, revision=rev, ok=False, error=err))
+    service.run_analysis_job(case.id, case.revision)
+    db.expire_all()
+    c = db.get(Case, case.id)
+    assert c.status == CaseStatus.WAITING_VALIDATION
+    assert "injoignable" in (c.status_reason or "")
+
+
 def test_model_failure_stays_manual_review(db, seeded, monkeypatch):
     c = _run(db, seeded, monkeypatch, False, "Modèle indisponible : revue manuelle")
     assert c.status == CaseStatus.MANUAL_REVIEW

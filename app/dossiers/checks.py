@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -1059,6 +1059,8 @@ def prioritize(summaries: list[CaseSummary], today: date | None = None,
         if s.status in STATUS_TEXT:
             parts.append(STATUS_TEXT[s.status])
         age = (today - created(s).date()).days
-        parts.append(f"reçu le {s.created_at:%d/%m %H:%M}" + (f" (il y a {age} j)" if age > 0 else ""))
+        loc = s.created_at if s.created_at.tzinfo else s.created_at.replace(tzinfo=timezone.utc)
+        loc = loc.astimezone()   # stored in UTC; shown in the laptop's local time like the other pages (A, recette)
+        parts.append(f"reçu le {loc:%d/%m %H:%M}" + (f" (il y a {age} j)" if age > 0 else ""))
         s.priority_reason = " · ".join(parts)
     return ranked

@@ -286,8 +286,12 @@ def run_analysis_job(case_id: int, revision: int) -> None:
         if case.status != CaseStatus.ANALYZING:  # job started without mark_analyzing (scripts/tests)
             set_status(db, case, CaseStatus.ANALYZING, "agent")
         cabinet = None if pending else cabinet_waiting_reason(db, case, outcome)
+        model_failed = not outcome.ok and not (outcome.error or "").startswith(CABINET_PREFIXES)
         if pending:
-            set_status(db, case, CaseStatus.WAITING_VALIDATION, "agent")
+            # A draft from an earlier run of the SAME revision stays valid. If this run could not use the model,
+            # say so (UI: « IA indisponible » banner, never « le modèle a répondu ») — integration A, recette 01:50.
+            set_status(db, case, CaseStatus.WAITING_VALIDATION, "agent",
+                       (outcome.error or "Modèle indisponible")[:300] if model_failed else None)
         elif cabinet:
             # nothing to ask the client, only the cabinet can move on (version to confirm, photo to type in):
             # « en attente de la décision du cabinet » = waiting for the accountant's validation, never manual_review
