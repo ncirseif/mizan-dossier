@@ -4,14 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Mizan{% endblock %} · Mizan</title>
-  <link rel="stylesheet" href="/static/mizan.css?v=19">
-  <script src="/static/mizan.js?v=19" defer></script>
+  <link rel="stylesheet" href="/static/mizan.css?v=20">
+  <link rel="stylesheet" href="/static/premium.css?v=22">
+  <script src="/static/mizan.js?v=20" defer></script>
 </head>
 {% if self.autorefresh() == '1' %}<noscript><meta http-equiv="refresh" content="4"></noscript>{% endif %}
 <body data-autorefresh="{% block autorefresh %}0{% endblock %}">
 <a class="skip" href="#main">{{ t('skip', lang) }}</a>
 <header class="topbar">
-  <a class="brand" href="/">⚖ Mizan<small>ميزان</small></a>
+  <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><span class="ico ico-scale" aria-hidden="true"></span></span><span class="brand-name">Mizan</span><small>ميزان</small></a>
   <nav aria-label="Menu">
     {% if user and user.role == 'accountant' %}
       <a href="/cabinet">{{ t('queue', lang) }}</a>

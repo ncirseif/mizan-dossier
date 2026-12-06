@@ -51,7 +51,7 @@ _T: dict[str, tuple[str, str, str]] = {
     "files_hint": ("PDF, photo JPG/PNG ou relevé CSV · 10 Mo max par fichier · plusieurs fichiers possibles",
                    "PDF, JPG/PNG photo or CSV statement · 10 MB max per file · several files allowed",
                    "PDF أو صورة JPG/PNG أو كشف CSV · 10 ميغابايت كحد أقصى لكل ملف · يمكن إرسال عدة ملفات"),
-    "take_photo": ("📷 Prendre une photo", "📷 Take a photo", "📷 التقاط صورة"),
+    "take_photo": ("Prendre une photo", "Take a photo", "التقاط صورة"),
     "send": ("Envoyer au cabinet", "Send to the firm", "إرسال إلى المكتب"),
     "add_files": ("Ajouter des pièces", "Add documents", "إضافة وثائق"),
     "inbox": ("Messages du cabinet", "Messages from the firm", "رسائل المكتب"),

@@ -26,16 +26,16 @@
       <span class="giant num">{{ k.bank_lines_in_scope }}</span>
     </h1>
     <div class="kpis" role="list">
-      <span role="listitem" class="kpi {{ 'kpi-bad' if k.missing else 'kpi-zero' }}"><b class="num">{{ k.missing }}</b> ∅ {{ t('lk_missing', lang) }}</span>
-      <span role="listitem" class="kpi {{ 'kpi-bad' if k.conflict else 'kpi-zero' }}"><b class="num">{{ k.conflict }}</b> ≠ {{ t('lk_conflict', lang) }}</span>
-      <span role="listitem" class="kpi {{ 'kpi-warn' if k.review else 'kpi-zero' }}"><b class="num">{{ k.review }}</b> ? {{ t('lk_review', lang) }}</span>
+      <span role="listitem" class="kpi {{ 'kpi-bad' if k.missing else 'kpi-zero' }}"><span class="ico ico-missing" aria-hidden="true"></span><b class="num">{{ k.missing }}</b> {{ t('lk_missing', lang) }}</span>
+      <span role="listitem" class="kpi {{ 'kpi-bad' if k.conflict else 'kpi-zero' }}"><span class="ico ico-conflict" aria-hidden="true"></span><b class="num">{{ k.conflict }}</b> {{ t('lk_conflict', lang) }}</span>
+      <span role="listitem" class="kpi {{ 'kpi-warn' if k.review else 'kpi-zero' }}"><span class="ico ico-help" aria-hidden="true"></span><b class="num">{{ k.review }}</b> {{ t('lk_review', lang) }}</span>
     </div>
     <p class="jcount {{ 'jcount-bad' if k.journal_open else ('jcount-ok' if k.journal_lines else 'jcount-none') }}">
       {%- if k.journal_lines %}
-      <span aria-hidden="true">▦</span> <b class="num">{{ k.journal_open }}</b>
+      <span class="ico ico-sheet" aria-hidden="true"></span> <b class="num">{{ k.journal_open }}</b>
       <span>{{ t('journal_open_1' if k.journal_open <= 1 else 'journal_open_n', lang) }}</span>
       <span class="small">· {{ t('journal_lines_read', lang, n=k.journal_lines) }}</span>
-      {%- else %}<span aria-hidden="true">▦</span> <span>{{ t('journal_none', lang) }}</span>{% endif %}</p>
+      {%- else %}<span class="ico ico-sheet" aria-hidden="true"></span> <span>{{ t('journal_none', lang) }}</span>{% endif %}</p>
   </div>
   <div class="hero-side">
     <p><span class="badge b-{{ c.status }}">{{ t('st_' ~ c.status, lang) }}</span></p>
@@ -56,7 +56,7 @@
             <span><strong>{{ tool_label(s.tool, lang) }}</strong>{% if s.target %} <span class="target" dir="auto">{{ s.target }}</span>{% endif %}
               {%- if s.highlight == 'rejection' %} <span class="hl hl-rejection">↩ {{ t('hl_rejection', lang) }}</span>
               {%- elif s.highlight == 'refused' %} <span class="hl hl-refused">⛔ {{ t('hl_refused', lang) }}</span>
-              {%- elif s.highlight == 'journal_open' %} <span class="hl hl-journal">▦ {{ t('hl_journal_open', lang, j=k.justified, n=k.bank_lines_in_scope) }}</span>{% endif %}
+              {%- elif s.highlight == 'journal_open' %} <span class="hl hl-journal"><span class="ico ico-sheet" aria-hidden="true"></span> {{ t('hl_journal_open', lang, j=k.justified, n=k.bank_lines_in_scope) }}</span>{% endif %}
             {%- if s.observation %}<br><span class="small" dir="auto">{{ s.observation }}</span>{% endif %}</span>
             <span class="small muted num">{{ s.time }}</span></li>
           {%- endfor %}
@@ -112,7 +112,7 @@
       <button class="btn btn-ghost" type="submit" {{ 'disabled' if c.status == 'analyzing' }}>↻ {{ t('analyze', lang) }}</button></form>
     <form method="post" action="/cabinet/cases/{{ c.id }}/export"><input type="hidden" name="csrf_token" value="{{ csrf }}">
       <button class="btn btn-ghost" type="submit" {{ 'disabled' if k.justified == 0 or export_block }}>⇩ {{ t('export', lang) }}</button></form>
-    <a class="btn btn-ghost" href="/cabinet/cases/{{ c.id }}/audit">🔒 {{ t('audit', lang) }}</a>
+    <a class="btn btn-ghost" href="/cabinet/cases/{{ c.id }}/audit"><span class="ico ico-lock" aria-hidden="true"></span> {{ t('audit', lang) }}</a>
   </div>
   {% if export_block %}<p class="small export-block" role="note">⊘ {{ export_block }}</p>{% endif %}
 </section>
@@ -276,7 +276,7 @@
           {% else %}<p class="small muted">{{ t('changed_none', lang) }}</p>{% endif %}
         </details>
         {% else %}<p class="small muted">{{ t('first_proposal', lang) }}</p>{% endif %}
-        {% if c.status == 'analyzing' %}<p class="state state-info small">⏳ {{ t('decide_wait', lang) }}</p>{% endif %}
+        {% if c.status == 'analyzing' %}<p class="state state-info small"><span class="ico ico-clock" aria-hidden="true"></span> {{ t('decide_wait', lang) }}</p>{% endif %}
         <form method="post" action="/cabinet/cases/{{ c.id }}/proposals/{{ p.id }}">
           <input type="hidden" name="csrf_token" value="{{ csrf }}">
           <input type="hidden" name="seen_content_hash" value="{{ p.content_hash }}">
@@ -351,7 +351,7 @@
               {% if s.target %}<span class="target" dir="auto">{{ s.target }}</span>{% endif %}
               {%- if s.highlight == 'rejection' %} <span class="hl hl-rejection">↩ {{ t('hl_rejection', lang) }}</span>
               {%- elif s.highlight == 'refused' %} <span class="hl hl-refused">⛔ {{ t('hl_refused', lang) }}</span>
-              {%- elif s.highlight == 'journal_open' %} <span class="hl hl-journal">▦ {{ t('hl_journal_open', lang, j=k.justified, n=k.bank_lines_in_scope) }}</span>{% endif %}
+              {%- elif s.highlight == 'journal_open' %} <span class="hl hl-journal"><span class="ico ico-sheet" aria-hidden="true"></span> {{ t('hl_journal_open', lang, j=k.justified, n=k.bank_lines_in_scope) }}</span>{% endif %}
               <span class="small muted num">{{ s.time }}</span></div>
             {% if s.observation %}<div class="small"><span class="tag">{{ t('observation', lang) }}</span> <span dir="auto">{{ s.observation }}</span></div>{% endif %}
             {% if s.rationale %}<div class="small"><span class="tag">{{ t('why', lang) }}</span> <em dir="auto">{{ s.rationale }}</em></div>{% endif %}
@@ -375,7 +375,7 @@
       {% set j = r.selected_journal %}
       {% if j %}
       <div class="jproof {{ 'jproof-bad' if j.status in ('conflict', 'duplicate', 'review') }}" id="journal-proof">
-        <h3>▦ {{ t('journal_proof', lang) }} {{ j_badge(j.status) }}</h3>
+        <h3><span class="ico ico-sheet" aria-hidden="true"></span> {{ t('journal_proof', lang) }} {{ j_badge(j.status) }}</h3>
         <p class="jloc"><strong dir="auto">{{ j.sheet or '?' }}</strong> · {{ t('cell', lang) }} <strong class="mono" dir="ltr">{{ j.cell or '?' }}</strong>
           <span class="small muted">({{ t('row', lang) }} <span class="num">{{ j.row_index }}</span>)</span></p>
         <dl class="fields">

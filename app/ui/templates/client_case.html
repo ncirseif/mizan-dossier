@@ -23,7 +23,7 @@
       <p class="muted small">{{ t('your_request', lang) }} : « <span dir="auto">{{ view.request_text }}</span> »</p>
     </section>
     <section class="card" aria-labelledby="t-inbox">
-      <h2 id="t-inbox">✉ {{ t('inbox', lang) }}</h2>
+      <h2 id="t-inbox"><span class="ico ico-mail" aria-hidden="true"></span> {{ t('inbox', lang) }}</h2>
       {% for m in view.messages|reverse %}
         <article class="mail">
           <div class="mail-head"><strong dir="auto">{{ m.subject }}</strong><span class="small muted num">{{ (m.created_at|local).strftime('%d/%m/%Y %H:%M') }}</span></div>
@@ -53,7 +53,7 @@
           <input id="fl" type="file" name="files" multiple accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx,application/pdf,image/*,text/csv"
                  data-list="fl-names" aria-describedby="fl-h">
           <input id="fl-cam" type="file" name="files" accept="image/*" capture="environment" hidden data-list="fl-names">
-          <button type="button" class="btn btn-ghost camera" data-camera-for="fl-cam">{{ t('take_photo', lang) }}</button>
+          <button type="button" class="btn btn-ghost camera" data-camera-for="fl-cam"><span class="ico ico-camera" aria-hidden="true"></span> {{ t('take_photo', lang) }}</button>
           <p class="hint" id="fl-h">{{ t('files_hint', lang) }}</p>
           <p class="small" id="fl-names" aria-live="polite"></p>
         </div>

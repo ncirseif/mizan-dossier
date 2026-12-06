@@ -21,6 +21,7 @@
           {% if c.llm_used == false %}<span class="badge b-bad">{{ t('ai_down_title', lang) }}</span>{% endif %}
           {% if c.status_reason %}<div class="small muted">{{ c.status_reason }}</div>{% endif %}</td>
         <td class="amount"><span class="num">✓ {{ k.justified }} / {{ k.bank_lines_in_scope }}</span>
+          {%- if k.bank_lines_in_scope %}<progress class="meter {{ 'meter-full' if k.justified == k.bank_lines_in_scope }}" value="{{ k.justified }}" max="{{ k.bank_lines_in_scope }}" aria-hidden="true"></progress>{% endif %}
           <div class="mini-kpis mini-kpis-end">
             {% if k.missing %}<span class="badge b-missing">{{ k.missing }}</span>{% endif %}
             {% if k.conflict %}<span class="badge b-conflict">{{ k.conflict }}</span>{% endif %}
@@ -33,7 +34,7 @@
           {%- if k.journal_open %}{% set _ = parts.append(t('prio_journal', lang, n=k.journal_open)) %}{% endif %}
           {%- if pr %}<span dir="auto">{{ pr }}</span>{% elif not parts %}<span class="muted">{{ t('prio_none', lang) }}</span>{% endif %}
           {%- if parts %}<div class="prio-why">{{ parts|join(' · ') }}</div>{% endif %}</td>
-        <td><a class="btn btn-ghost" href="/cabinet/cases/{{ c.id }}">{{ t('open', lang) }} →</a></td>
+        <td class="open-cell"><a class="btn btn-ghost" href="/cabinet/cases/{{ c.id }}">{{ t('open', lang) }} →</a></td>
       </tr>
     {% else %}<tr><td colspan="7" class="empty">{{ t('empty_queue', lang) }}</td></tr>{% endfor %}
     </tbody>
