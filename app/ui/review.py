@@ -365,6 +365,9 @@ def _plain(tool: str, obs: str, highlight: str | None) -> str | None:
         return ("Tous les paiements sont traités : le système autorise la préparation du message."
                 if "ambiguë" not in o else "Période floue : le système n'autorise qu'une question au client.")
     if tool == "controle_periode":
+        m = re.search(r"Hors période : (\S+) : Facture datée du (\S+)", o)
+        if m:
+            return f"La facture {m.group(1)} est datée du {m.group(2).rstrip(',')}, hors de la période : gardée, mais pas comptée."
         return "Vérification des dates des factures par rapport à la période."
     if tool == "complete_par_regle":
         return "Travail terminé par les règles automatiques du système."
