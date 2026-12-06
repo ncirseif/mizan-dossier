@@ -854,3 +854,5 @@ html.mz-motion .scoreboard .giant { animation: mz-count .6s var(--ease) both .15
 .btn:disabled, .btn[disabled] { background: #eef1f5 !important; border: 1px dashed #c9d0db !important; color: #7b8698 !important; box-shadow: none !important; transform: none !important; }
 .btn[data-busy]:disabled { background: linear-gradient(180deg, #1d3a63, #10233f) !important; color: #fff !important; border-style: solid !important; }
 #main .how-fold:not([open]) { background: none; border: 0; box-shadow: none; padding: 0; }
+.btn-primary, .btn:not(.btn-ghost):not(.btn-ok):not(.btn-danger):not(.btn-top):not(.btn-sm):not(:disabled) { color: #fff; }
+.btn-primary .ico, .btn:not(.btn-ghost):not(.btn-ok):not(.btn-danger):not(.btn-top) .ico { background-color: currentColor; }
