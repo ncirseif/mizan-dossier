@@ -596,3 +596,65 @@ table.match .docname { overflow-wrap: normal; word-break: normal; }   /* breaks 
   .ev-doc .preview-frame { height: 60vh; }
 }
 @media (max-width: 700px) { .evidence .field { grid-template-columns: minmax(0, 1fr); } }
+
+/* ======================================================================================
+   Desktop: no empty half-rows. Each region that used to stop at a reading width gets a purposeful second column
+   on wide screens (≥1280 px, not in A+): context | message, read value | calculation, totals | documents,
+   history | exports. Below that, or with A+, everything stacks in the same order.
+   ====================================================================================== */
+.p-records > div + div { margin-top: var(--s5); }
+@media (min-width: 1280px) {
+  /* Summary on one line: count | exceptions + journal | state + revision at the far end */
+  html:not(.big) .scoreboard { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
+  html:not(.big) .scoreboard .hero-side { flex-direction: column; align-items: flex-end; gap: var(--s1); text-align: end; }
+
+  html:not(.big) .evidence .jproof { max-width: none; }
+  html:not(.big) .jp-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s6); align-items: start; }
+  html:not(.big) .jp-calc > h3:first-child { margin-top: 0; }
+
+  html:not(.big) #proposal .proposal { display: grid; grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); gap: var(--s4) var(--s6); align-items: start; }
+  html:not(.big) #proposal .pmeta { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3) var(--s4); }
+  html:not(.big) #proposal .p-edit form, html:not(.big) #proposal .p-edit, html:not(.big) #proposal .mail { max-width: none; }
+  html:not(.big) #proposal .p-edit > form:first-child > label:first-of-type { margin-top: 0; }
+  html:not(.big) #proposal .p-context > :first-child { margin-top: 0; }
+  html:not(.big) #proposal .p-context .changes, html:not(.big) #proposal .p-context > p { max-width: none; }
+
+  html:not(.big) .p-records { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--s6); align-items: start; }
+  html:not(.big) .p-records > div + div { margin-top: 0; }
+
+  html:not(.big) .decide-grid > .side-col { display: grid; grid-template-columns: minmax(18rem, 26rem) minmax(0, 1fr); gap: var(--s6); align-items: start; }
+  html:not(.big) .decide-grid > .side-col > .card + .card { margin-top: 0; padding-top: 0; border-top: 0;
+    padding-inline-start: var(--s6); border-inline-start: 1px solid var(--hair); }
+  html:not(.big) .decide-grid .totals { max-width: none; }
+}
+@media (min-width: 1280px) {
+  html:not(.big) .decide-grid .doclist { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: 0 var(--s5); max-width: none; }
+  html:not(.big) .decide-grid > .side-col > .card:first-child { position: sticky; top: var(--s4); }
+}
+@media (min-width: 1280px) {
+  /* Header: title and request at the start, the actions stacked at the far end of the same row */
+  html:not(.big) .page-head { flex-wrap: nowrap; align-items: flex-start; }
+  html:not(.big) .page-head > .page-id { flex: 1 1 auto; min-width: 0; }
+  html:not(.big) .page-head > .page-actions { flex: 0 0 auto; max-width: 42rem; justify-content: flex-end; }
+  html:not(.big) .page-actions .action-group { justify-content: flex-end; }
+}
+@media (min-width: 1024px) {
+  /* Queue: give the width to the client and the reason, keep short columns tight */
+  .queue-table th:nth-child(2), .queue-table td:nth-child(2) { min-width: 15rem; }
+  .queue-table td:nth-child(1), .queue-table td:nth-child(3), .queue-table td:nth-child(7) { width: 1%; white-space: nowrap; }
+  .queue-table td:nth-child(4) { width: 15rem; } .queue-table td:nth-child(5) { width: 7rem; }
+  .queue-table td:nth-child(6) { width: 40%; }
+  /* Audit: time and fingerprint on one line, the inputs take the room */
+  .audit-table td:nth-child(2), .audit-table td:nth-child(7), .audit-table td:nth-child(4) { white-space: nowrap; width: 1%; }
+  .audit-table td:nth-child(5) { width: 50%; }
+}
+@media (min-width: 1280px) {
+  /* Client file: messages and the export on one side, adding files and what was received on the other */
+  html:not(.big) .client-case-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s6); align-items: start; }
+  html:not(.big) .client-case-grid > .stack + .stack { margin-top: 0; padding-top: 0; border-top: 0;
+    padding-inline-start: var(--s6); border-inline-start: 1px solid var(--hair); }
+  html:not(.big) .client-case-grid form, html:not(.big) .client-case-grid .filepick { max-width: none; }
+}
+.scoreboard .kpi, .scoreboard .jcount { padding: .3rem .65rem; min-height: 0; gap: .35rem; font-size: .92rem; }
+.scoreboard .kpi b, .scoreboard .jcount b { font-size: 1.05rem; }
+.scoreboard .score-facts { gap: var(--s2); }

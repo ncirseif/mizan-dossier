@@ -226,6 +226,7 @@
       {% if j %}
       <div class="jproof {{ 'jproof-bad' if j.status in ('conflict', 'duplicate', 'review') }}" id="journal-proof">
         <h3><span class="ico ico-sheet" aria-hidden="true"></span> {{ t('journal_proof', lang) }} {{ j_badge(j.status) }}</h3>
+        <div class="jp-grid"><div class="jp-read">
         <p class="jloc"><strong dir="auto">{{ j.sheet or '?' }}</strong> · {{ t('cell', lang) }} <strong class="mono" dir="ltr">{{ j.cell or '?' }}</strong>
           <span class="small muted">({{ t('row', lang) }} <span class="num">{{ j.row_index }}</span>)</span></p>
         <dl class="fields">
@@ -235,6 +236,7 @@
           <div class="field"><dt>{{ t('f_supplier_name', lang) }}</dt><dd dir="auto">{{ j.supplier or '—' }}{% if j.reference %} · <span class="mono">{{ j.reference }}</span>{% endif %}</dd></div>
           {% if j.op_date %}<div class="field"><dt>{{ t('date', lang) }}</dt><dd class="num">{{ j.op_date.strftime('%d/%m/%Y') }}</dd></div>{% endif %}
         </dl>
+        </div><div class="jp-calc">
         {% if r.journal_line %}{% set jb = r.journal_line %}{% set jp = r.journal_payable %}
         <h3>{{ t('jcalc_title', lang) }}</h3>
         <ul class="calcs"><li class="calc-line {{ 'calc-bad' if j.status in ('conflict', 'duplicate', 'review') else 'calc-ok' }}">
@@ -266,6 +268,7 @@
           </form>
         </details>
         {% else %}<p class="small muted">{{ t('journal_inactive', lang) }}</p>{% endif %}
+        </div></div>
       </div>
       {% endif %}
       {% set d = r.selected_doc %}
@@ -430,6 +433,7 @@
       <h2 id="t-prop">{{ t('proposal', lang) }}</h2>
       {% for p in r.pending %}
       <div class="proposal {{ 'stub' if '[STUB' in p.body }}">
+        <div class="p-context">
         <dl class="pmeta">
           <div><dt>{{ t('kind_' ~ p.kind, lang) }}</dt><dd><span class="badge b-pending">{{ t('ps_pending', lang) }}</span></dd></div>
           <div><dt>{{ t('recipient', lang) }}</dt><dd><strong>{{ p.recipient_name }}</strong> <span class="small muted">({{ t('recipient_note', lang) }})</span></dd></div>
@@ -450,6 +454,8 @@
         </details>
         {% else %}<p class="small muted">{{ t('first_proposal', lang) }}</p>{% endif %}
         {% if c.status == 'analyzing' %}<p class="state state-info small"><span class="ico ico-clock" aria-hidden="true"></span> {{ t('decide_wait', lang) }}</p>{% endif %}
+        </div>
+        <div class="p-edit">
         <form method="post" action="/cabinet/cases/{{ c.id }}/proposals/{{ p.id }}">
           <input type="hidden" name="csrf_token" value="{{ csrf }}">
           <input type="hidden" name="seen_content_hash" value="{{ p.content_hash }}">
@@ -472,6 +478,7 @@
             <button class="btn btn-danger" type="submit" {{ 'disabled' if c.status == 'analyzing' }}>✕ {{ t('reject', lang) }}</button>
           </div>
         </form>
+        </div>
       </div>
       {% else %}
         {% if c.status == 'waiting_validation' and c.status_reason %}
@@ -481,32 +488,36 @@
 
       {% for p in r.stale %}
       <div class="proposal stale" role="note">
+        <div class="p-context">
         <p class="stale-banner"><span class="badge b-stale">↻ {{ t('stale', lang) }}</span>
           <strong>{{ t('stale_text', lang) }}</strong> <a class="btn btn-ghost" href="/cabinet/cases/{{ c.id }}">{{ t('reload', lang) }}</a></p>
         <p class="small muted">{{ t('kind_' ~ p.kind, lang) }} · {{ t('revision', lang) }} {{ p.revision }} ≠ {{ c.revision }}
           · {{ t('fingerprint', lang) }} <span class="mono">{{ p.content_hash[:12] }}</span></p>
         <p class="small">{{ t('stale_why', lang, old=p.revision, new=c.revision) }}</p>
+        </div>
         <div class="mail struck"><strong>{{ p.subject }}</strong>
 {{ p.body }}</div>
       </div>
       {% endfor %}
 
-      {% if r.history %}
+      {% if r.history or exports %}<div class="p-records">{% endif %}
+      {% if r.history %}<div>
       <h3>{{ t('history', lang) }}</h3>
       <ul class="history">
         {% for p in r.history %}<li><span class="badge b-{{ p.status }}">{{ t('ps_' ~ p.status, lang) }}</span>
           {{ t('kind_' ~ p.kind, lang) }} · « {{ p.subject }} » · {{ t('revision', lang) }} {{ p.revision }}
           {%- if reject_reasons.get(p.id) %}<br><span class="small">{{ t('reject_reason_was', lang) }} : « <span dir="auto">{{ reject_reasons[p.id] }}</span> »</span>{% endif %}</li>{% endfor %}
       </ul>
-      {% endif %}
-      {% if exports %}
+      </div>{% endif %}
+      {% if exports %}<div>
       <h3 id="exports">{{ t('exports', lang) }}</h3>
       <ul class="history">{% for e in exports %}<li>⇩ {{ e.filename }} · <a href="/api/cases/{{ c.id }}/exports/{{ e.id }}">CSV</a>
         · <a href="/api/cases/{{ c.id }}/exports/{{ e.id }}?format=xlsx">Excel</a>
         · <a class="btn btn-ghost btn-sm" href="/cabinet/cases/{{ c.id }}/exports/{{ e.id }}/verify">✓ {{ t('verify_export', lang) }}</a>
         {%- for f in flashes if f.export_id == e.id %}
         <p class="state {{ 'state-ok' if f.kind == 'ok' else 'state-bad' }} small export-check" role="status">{{ '✓' if f.kind == 'ok' else '⚠' }} {{ f.text }}</p>{% endfor %}</li>{% endfor %}</ul>
-      {% endif %}
+      </div>{% endif %}
+      {% if r.history or exports %}</div>{% endif %}
     </section>
   <div class="stack side-col">
     <section class="card" aria-labelledby="t-totals">
