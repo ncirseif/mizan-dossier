@@ -50,7 +50,14 @@ LABELS: dict[str, re.Pattern] = {
 RATE = re.compile(r"(\d{1,2}(?:[.,]\d{1,2})?)\s*%")
 MF_RE = re.compile(r"\b\d{7}\s*[/.\-]?\s*[A-Za-z]\s*[/.\-]?\s*[A-Za-z]\s*[/.\-]?\s*[A-Za-z]\s*[/.\-]?\s*\d{3}\b"
                    r"|\b\d{7}\s*[/.\-]?\s*[A-Za-z]\s*[/.\-]?\s*[A-Za-z]\s*[/.\-]?\s*\d{3}\b")
-NUMBER_RE = re.compile(r"(?:\bN\s*°|\bNo\b\.?|\bNum(?:[ée]ro)?\.?|\bFacture\s+n\s*°?)\s*:?\s*([A-Z0-9][A-Z0-9\-/_.]{0,29})", re.I)
+NUMBER_RE = re.compile(r"(?:\bN\s*°|\bNo\b\.?|\bNum(?:[ée]ro)?\.?(?:\s*de\s*(?:la\s*)?facture)?|\bFacture\s+n\s*°?)"
+                       r"\s*:?\s*([A-Z0-9][A-Z0-9\-/_.]{0,29})", re.I)
+# « Rue N°1 », « Avenue n° 12 »: a street number is not an invoice number
+_ADDRESS_BEFORE = re.compile(r"(rue|avenue|av\.?|bd|boulevard|route|r[ée]sidence|imm(?:euble)?\.?|adresse|cit[ée])\W*$", re.I)
+# header line « Label : value » (date, client, address...): never the issuer's name
+_LABEL_START = re.compile(r"^\s*(date|client|adresse|t[ée]l[ée]?phone|t[ée]l\.?|fax|e-?mail|matricule|mf|rib|iban|"
+                          r"num[ée]ro|n°|facture|invoice|code|page)\b", re.I)
+_LEGAL_FORM = re.compile(r"^\s*(ste|st[ée]|soci[ée]t[ée]|ets|[ée]ts|entreprise)\b|\b(sarl|suarl|s\.?a\.?r\.?l|sa)\b", re.I)
 DATE_RE = re.compile(r"\bDate(?:\s+(?:de\s+)?(?:la\s+)?facture|\s+d'?[ée]mission)?\s*:?\s*(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4})", re.I)
 _ID = r"([A-Z0-9][A-Z0-9\-/_.]{1,29})"
 RECT_RES = [re.compile(r"annule\s+et\s+remplace\s+(?:la\s+)?(?:facture\s+)?(?:n\s*°\s*)?" + _ID, re.I),
@@ -129,6 +136,8 @@ def parse_invoice(pages: list[str], client_mf: str | None = None) -> dict[str, F
         if "invoice_number" not in found:
             for m in NUMBER_RE.finditer(text):
                 val = m.group(1).rstrip(".-/")
+                if _ADDRESS_BEFORE.search(text[max(0, m.start() - 25):m.start()]):
+                    continue
                 if re.search(r"\d", val):
                     found["invoice_number"] = FieldValue("invoice_number", raw_value=val, value_text=val, page=pno,
                                                          quote=ws(m.group(0)), quality=FieldQuality.CONFIRMED)
@@ -171,8 +180,12 @@ def parse_invoice(pages: list[str], client_mf: str | None = None) -> dict[str, F
                                                quote=m.group(0), quality=FieldQuality.CONFIRMED)
         if pno == 1 and "supplier_name" not in found and lines:
             # heuristic: the issuer is usually the first line of the header -> to_check unless the model agrees
-            first = next((ln for ln in lines[:3] if not re.search(r"facture|invoice", ln, re.I)
-                          and re.search(r"[A-Za-zÀ-ÿ]{3}", ln)), None)
+            # OCR may glue the right-hand column to it (« STE KEDMA Telephone:2000 »): cut at the next « Label: »
+            heads = [re.split(r"\s+[A-Za-zÀ-ÿ]+\s*:", ln, maxsplit=1)[0].strip() for ln in lines[:8]
+                     if not _LABEL_START.search(ln) and "client" not in ln.lower()]
+            heads = [h for h in heads if re.search(r"[A-Za-zÀ-ÿ]{3}", h) and not re.search(r"facture|invoice", h, re.I)]
+            legal = [h for h in heads if _LEGAL_FORM.search(h)]
+            first = (legal or heads[:1] or [None])[0]
             if first:
                 found["supplier_name"] = FieldValue("supplier_name", raw_value=first, value_text=ws(first), page=1,
                                                     quote=ws(first), quality=FieldQuality.TO_CHECK)

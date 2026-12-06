@@ -95,3 +95,13 @@ def test_ocr_lines_and_glued_words():
              ([[120, 0], [220, 0], [220, 20], [120, 20]], "239,000 TND", 0.95)]
     assert ocr._lines(items) == ["Montant a payer 239,000 TND"]
     assert ocr._respace("Droitdetimbre 1,000TND") == "Droit de timbre 1,000 TND"
+
+
+def test_glued_ocr_header_number_and_supplier():
+    """Seen on a real-looking test photo: « Numero de facture:FA-412245 » and « Rue N°1 10001 » glued by the OCR."""
+    from app.agent import extract
+    text = ("Numero de facture:FA-412245\nDate:2025-04-27 13:08:00\nKedma.TN Client:Med Demo\n"
+            "Adresse:Rue N°110001 Tunis\nSTE KEDMA Telephone:20000000\nTotal HT 100.00 DT")
+    p = extract.parse_invoice([text], None)
+    assert p["invoice_number"].value_text == "FA-412245"
+    assert p["supplier_name"].value_text == "STE KEDMA" and p["supplier_name"].quality == "to_check"
